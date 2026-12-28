@@ -379,7 +379,8 @@ fn resize_ui(ui: &egui::Ui, id: egui::Id, body: f32, tallest: f32, size: &mut Re
 }
 
 /// What holds a form's primary button back: the required fields left
-/// empty and the problems of the preview's rows.
+/// empty, the numbers out of their bounds and the problems of the preview's
+/// rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Held {
     /// The reasons as the footer says them, in the dialogue's order: the
@@ -392,6 +393,29 @@ struct Held {
     warnings: Vec<String>,
 }
 
+/// Why `field` holds its form back: it is required and empty, or a number
+/// that is none within its bounds.
+fn missing(field: &Field, values: &Values) -> Option<String> {
+    if left_empty(field, values) {
+        return Some(t!("dialog-required", field = field.label.get()));
+    }
+    match (&field.kind, values.get(field.key)) {
+        (FieldKind::Integer { min, max, .. }, Some(Value::Text(_))) => Some(t!(
+            "connection-field-range",
+            field = field.label.get(),
+            min = *min,
+            max = *max
+        )),
+        _ => None,
+    }
+}
+
+/// Whether `field` must have a value and its line is empty.
+fn left_empty(field: &Field, values: &Values) -> bool {
+    field.required
+        && matches!(values.get(field.key), Some(Value::Text(text)) if text.trim().is_empty())
+}
+
 impl Held {
     /// What holds `form` back with these values and preview rows; `None`
     /// when its primary button is free.
@@ -399,8 +423,7 @@ impl Held {
         let mut reasons: Vec<String> = form
             .fields
             .iter()
-            .filter(|f| f.required.is_some() && values.text(f.key).trim().is_empty())
-            .map(|f| t!("dialog-required", field = f.label.as_str()))
+            .filter_map(|f| missing(f, values))
             .collect();
         let mut overridable = reasons.is_empty();
         let mut warnings = Vec::new();
@@ -492,11 +515,11 @@ pub(crate) fn header(ui: &mut egui::Ui, title: &str, header: Option<&Header>, cl
         vec2(icon_size, icon_size),
     );
     match header.map(|h| &h.icon) {
-        Some(HeaderIcon::Glyph(glyph)) => {
+        Some(HeaderIcon::Glyph(name)) => {
             ui.painter().text(
                 icon_rect.center(),
                 Align2::CENTER_CENTER,
-                glyph,
+                icons::declared(name),
                 FontId::proportional(ICON),
                 scheme.icon_default,
             );
@@ -518,7 +541,7 @@ pub(crate) fn header(ui: &mut egui::Ui, title: &str, header: Option<&Header>, cl
         pos2(text_x, title_y),
         Align2::LEFT_CENTER,
         title,
-        FontId::proportional(TEXT_TITLE),
+        crate::fonts::medium(TEXT_TITLE),
         scheme.text_primary,
     );
     // The title is read aloud as the dialogue's heading.
@@ -608,7 +631,7 @@ pub(crate) fn band(ui: &mut egui::Ui, icon: Option<&str>, title: &str, subtitle:
         ui,
         pos2(text_x, band.center().y - 8.0),
         title,
-        FontId::proportional(TEXT_TITLE),
+        crate::fonts::medium(TEXT_TITLE),
         scheme.text_primary,
         width,
     );
@@ -731,6 +754,7 @@ fn body_sized(ui: &mut egui::Ui, height: Option<f32>, content: impl FnOnce(&mut 
                 ui.set_width(ui.available_width());
                 content(ui);
             });
+        crate::focus::reveal(ui);
     })
     .inner_rect
     .height()
@@ -1002,7 +1026,7 @@ fn fields_ui(
                     ui.painter().text(
                         pos2(text_x, row.top() + 20.0),
                         Align2::LEFT_CENTER,
-                        &head.label,
+                        head.label.get(),
                         FontId::proportional(TEXT_BODY),
                         scheme.text_primary,
                     );
@@ -1032,7 +1056,7 @@ fn fields_ui(
                             egui::WidgetType::Checkbox,
                             true,
                             open,
-                            head.label.clone(),
+                            head.label.get(),
                         )
                     });
                     if *counted {
@@ -1126,12 +1150,17 @@ fn field_row(
     }
     let (rect, _) =
         ui.allocate_exact_size(vec2(ui.available_width(), FIELD_HEIGHT), Sense::hover());
-    let mut control_ui = row::labelled(ui, rect, LABEL_COLUMN, &label_text(&field.label, scheme));
+    let mut control_ui = row::labelled(
+        ui,
+        rect,
+        LABEL_COLUMN,
+        &label_text(&field.label.get(), scheme),
+    );
     let control = control_ui.max_rect();
     match &field.kind {
         FieldKind::Text { hint, .. } => {
             let mut text = state.values.text(field.key).to_owned();
-            let warning = field.required.is_some() && text.trim().is_empty();
+            let warning = left_empty(field, state.values);
             let output = text_field(
                 &mut control_ui,
                 &mut text,
@@ -1143,6 +1172,38 @@ fn field_row(
             if focus_this {
                 *state.focus = false;
             }
+            if output.changed() {
+                state.values.set(field.key, Value::Text(text));
+                *changed = true;
+            }
+            if output.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                outcome.decided = Some(true);
+            }
+        }
+        FieldKind::Integer { min, max, .. } => {
+            // What is typed stays as it is, a text, until it is a number
+            // within the bounds; till then it holds the form back.
+            let mut text = match state.values.get(field.key) {
+                Some(Value::Integer(number)) => number.to_string(),
+                _ => state.values.text(field.key).to_owned(),
+            };
+            let border = missing(field, state.values).map(|_| scheme.status_warning_border);
+            let output = text_field(&mut control_ui, &mut text, "", field.mono, border, false);
+            if output.changed() {
+                let value = match text.trim().parse::<i64>() {
+                    Ok(number) if (*min..=*max).contains(&number) => Value::Integer(number),
+                    _ => Value::Text(text),
+                };
+                state.values.set(field.key, value);
+                *changed = true;
+            }
+            if output.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                outcome.decided = Some(true);
+            }
+        }
+        FieldKind::Secret => {
+            let mut text = state.values.text(field.key).to_owned();
+            let output = secret_field(&mut control_ui, &mut text, "");
             if output.changed() {
                 state.values.set(field.key, Value::Text(text));
                 *changed = true;
@@ -1196,12 +1257,7 @@ fn field_row(
             );
             widgets::switch(&mut switch_ui, on);
             response.widget_info(|| {
-                egui::WidgetInfo::selected(
-                    egui::WidgetType::Checkbox,
-                    true,
-                    on,
-                    field.label.clone(),
-                )
+                egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, field.label.get())
             });
             if response.clicked() {
                 state.values.set(field.key, Value::Check(!on));
@@ -1234,8 +1290,8 @@ fn field_row(
         FieldKind::Section { .. } | FieldKind::Disclosure { .. } | FieldKind::Preview => {}
     }
     // A required field's warning.
-    if let Some(warning) = &field.required
-        && state.values.text(field.key).trim().is_empty()
+    if let Some(warning) = &field.warning
+        && left_empty(field, state.values)
     {
         let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
         let x = line.left() + LABEL_COLUMN;
@@ -1413,6 +1469,7 @@ fn field(
         .desired_width(f32::INFINITY)
         .vertical_align(Align::Center)
         .show(&mut inner);
+    crate::focus::frame(ui, &output.response, rect, radius);
     if focus {
         output.response.request_focus();
         let end = output.galley.text().len();
@@ -1428,19 +1485,41 @@ fn field(
     output.response.response
 }
 
+/// The label of a row of the summary card in the language in use. The
+/// installer plugin writes these in English in every language, which is what
+/// [`row_icon`] goes by; any other label stands as it is.
+fn row_label(label: &str) -> String {
+    match label {
+        "App files" => t!("dialog-row-app-files"), // i18n: ok
+        "Archive" => t!("dialog-row-archive"),
+        "Checksum" => t!("dialog-row-checksum"),
+        "Command" => t!("dialog-row-command"),
+        "Desktop entry" => t!("dialog-row-desktop-entry"), // i18n: ok
+        "Hint" => t!("dialog-row-hint"),
+        "Icon" => t!("dialog-row-icon"),
+        "Main executable" => t!("dialog-row-main-executable"), // i18n: ok
+        "Mode" => t!("dialog-row-mode"),
+        "Not run" => t!("dialog-row-not-run"), // i18n: ok
+        "Scope" => t!("dialog-row-scope"),
+        "Variable" => t!("dialog-row-variable"),
+        "Warning" => t!("dialog-row-warning"),
+        other => other.to_owned(),
+    }
+}
+
 /// The icon of a preview row, by what it describes.
 fn row_icon(label: &str) -> Option<&'static str> {
     Some(match label {
-        "App files" => icons::FOLDER,
-        "Launcher" | "Desktop entry" => icons::MACHINE,
+        "App files" => icons::FOLDER,                   // i18n: ok
+        "Launcher" | "Desktop entry" => icons::MACHINE, // i18n: ok
         "Command" | "PATH" | "Variable" => icons::TERMINAL,
-        "Previous version" | "Mode" => icons::RECENT,
+        "Previous version" | "Mode" => icons::RECENT, // i18n: ok
         "Archive" => icons::ARCHIVE,
         "Checksum" => icons::HASH,
         "Icon" => icons::PREVIEW,
-        "Main executable" => icons::FILE,
+        "Main executable" => icons::FILE, // i18n: ok
         "Scope" => icons::HOME,
-        "Hint" | "Not run" => icons::INFO,
+        "Hint" | "Not run" => icons::INFO, // i18n: ok
         _ => return None,
     })
 }
@@ -1568,10 +1647,11 @@ fn preview_ui(ui: &mut egui::Ui, form: &Form, rows: &[PreviewRow], copy: &mut Op
                     );
                 }
                 x += ICON + 12.0;
+                let label = row_label(&row.from);
                 ui.painter().text(
                     pos2(x, rect.center().y),
                     Align2::LEFT_CENTER,
-                    &row.from,
+                    &label,
                     FontId::proportional(TEXT_BODY),
                     scheme.text_primary,
                 );
@@ -1581,7 +1661,7 @@ fn preview_ui(ui: &mut egui::Ui, form: &Form, rows: &[PreviewRow], copy: &mut Op
                     ui,
                     rect,
                     index,
-                    &t!("dialog-copy-row", row = row.from.as_str()),
+                    &t!("dialog-copy-row", row = label.as_str()),
                     &detail,
                     copy,
                 );
@@ -1600,7 +1680,7 @@ fn preview_ui(ui: &mut egui::Ui, form: &Form, rows: &[PreviewRow], copy: &mut Op
                     Rect::from_min_max(rect.min, pos2(text_right, rect.bottom())),
                     ui.id().with(("preview-row", index)),
                     &detail,
-                    &format!("{} · {detail}", row.from),
+                    &format!("{label} · {detail}"),
                     cut,
                     copy,
                 );
@@ -1753,6 +1833,28 @@ fn table_rows(
 mod tests {
     use super::*;
 
+    /// A header names its icon, and the glyph of that name is drawn.
+    #[test]
+    fn a_headers_glyph_is_an_icons_name() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx, platform::Fonts::default());
+        let head = Header::new(HeaderIcon::Glyph("CODE"));
+        let mut drawn = ctx.run_ui(egui::RawInput::default(), |ui| {
+            header(ui, "Clone", Some(&head), false);
+        });
+        // Nothing renders the frame, so nothing takes its textures.
+        drawn.textures_delta.clear();
+        let texts: Vec<&str> = drawn
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.contains(&icons::CODE), "{texts:?}");
+    }
+
     /// A form with a field per case of the clipboard rule.
     fn form() -> Form {
         Form::new("Test", "OK")
@@ -1861,6 +1963,9 @@ mod tests {
             .with_size(vec2(900.0, 700.0))
             .build_ui_state(
                 |ui, state: &mut Shown| {
+                    if !crate::fonts::installed(ui.ctx()) {
+                        return;
+                    }
                     let mut input = String::new();
                     let outcome = show(
                         ui.ctx(),
@@ -2144,12 +2249,74 @@ mod tests {
         let held = Held::of(&form, &values, &one).unwrap_or_else(|| panic!("held back"));
         assert_eq!(held.reason(), "Can't install: it holds source code");
         assert!(!held.overridable);
-        let form = form.field(Field::text("version", "Version", "", "").required("Type it."));
+        let form = form.field(Field::text("version", "Version", "", "").warning("Type it."));
         values.set("version", Value::Text("  ".to_owned()));
         let held = Held::of(&form, &values, &one).unwrap_or_else(|| panic!("held back"));
         assert_eq!(held.reason(), "Version is required and 1 more");
         // Nothing holds a form without problems back.
         assert_eq!(Held::of(&form_of(None, Vec::new()), &values, &[]), None);
+    }
+
+    /// A number field holds what is typed as a text until it is a number
+    /// within its bounds, and holds the form back till then.
+    #[test]
+    fn a_number_out_of_its_bounds_holds_the_form_back() {
+        let form = Form::new("Test", "Go")
+            .field(Field::integer("days", "Days", 7, 1, 30).required())
+            .field(Field::text("name", "Name", "x", ""));
+        let held = |form: &Form, values: &Values| Held::of(form, values, &[]).map(|h| h.reason());
+        let mut harness = shown(form.clone());
+        assert_eq!(harness.state().values.integer("days"), 7);
+        let days = harness.get_by_label("Days").rect();
+        click(
+            &mut harness,
+            pos2(days.left() + LABEL_COLUMN + 100.0, days.center().y),
+            egui::PointerButton::Primary,
+        );
+        let mut type_text = |text: &str| {
+            harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            harness.event(egui::Event::Text(text.to_owned()));
+            harness.step();
+            harness.step();
+            harness.state().values.clone()
+        };
+        let values = type_text("12");
+        assert_eq!(values.get("days"), Some(&Value::Integer(12)));
+        assert_eq!(held(&form, &values), None);
+        let values = type_text("31");
+        assert_eq!(values.get("days"), Some(&Value::Text("31".to_owned())));
+        assert_eq!(values.integer("days"), 0);
+        assert_eq!(
+            held(&form, &values).as_deref(),
+            Some("Days must be a number from 1 to 30.")
+        );
+        let values = type_text(" ");
+        assert_eq!(held(&form, &values).as_deref(), Some("Days is required"));
+        let go = harness.get_by_role_and_label(egui::accesskit::Role::Button, "Go");
+        assert!(go.accesskit_node().is_disabled());
+    }
+
+    /// A secret is typed masked: its text is nowhere in the window.
+    #[test]
+    fn a_secret_in_a_form_shows_dots_and_is_read_as_text() {
+        let form = Form::new("Test", "Go").field(Field::secret("pass", "Password").required());
+        let mut harness = shown(form.clone());
+        assert_eq!(
+            Held::of(&form, &harness.state().values, &[]).map(|h| h.reason()),
+            Some("Password is required".to_owned())
+        );
+        let row = harness.get_by_label("Password").rect();
+        click(
+            &mut harness,
+            pos2(row.left() + LABEL_COLUMN + 100.0, row.center().y),
+            egui::PointerButton::Primary,
+        );
+        harness.event(egui::Event::Text("hunter2".to_owned()));
+        harness.step();
+        harness.step();
+        assert_eq!(harness.state().values.text("pass"), "hunter2");
+        assert_eq!(colour_of(&harness, "hunter2"), None);
+        assert!(colour_of(&harness, "•••••••").is_some());
     }
 
     /// Issue 377, settled 4 and task 3: where every problem can be

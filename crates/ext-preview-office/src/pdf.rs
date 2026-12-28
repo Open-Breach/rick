@@ -11,8 +11,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use ext::platform::DialogFilter;
-use ext::{Frame, MissingLibrary, RenderRequest, SettingValue, SettingsStore, TextLayer};
+use ext::DialogFilter;
+use ext::t;
+use ext::{Frame, MissingLibrary, RenderRequest, SettingsStore, TextLayer, Value};
 use pdfium_render::prelude::*;
 use types::{Error, ExtId};
 
@@ -132,7 +133,7 @@ impl Binding {
             .as_ref()?
             .get(PDF_PREVIEWER, LIBRARY_SETTING)?
         {
-            SettingValue::Text(text) if !text.trim().is_empty() => Some(PathBuf::from(text.trim())),
+            Value::Text(text) if !text.trim().is_empty() => Some(PathBuf::from(text.trim())),
             _ => None,
         }
     }
@@ -185,7 +186,10 @@ impl Binding {
         let mut tried = Vec::new();
         for path in self.candidates() {
             if !path.is_file() {
-                tried.push(format!("{}: not there", path.display()));
+                tried.push(t!(
+                    "preview-office-not-there",
+                    path = path.display().to_string()
+                ));
                 continue;
             }
             match pdfium_from(Pdfium::bind_to_library(&path)) {
@@ -204,7 +208,10 @@ impl Binding {
                     *self.lock() = Some(Arc::clone(&pdfium));
                     return Ok(pdfium);
                 }
-                Err(error) => tried.push(format!("the system loader: {error}")),
+                Err(error) => tried.push(t!(
+                    "preview-office-system-loader",
+                    error = error.to_string()
+                )),
             }
         }
         Err(Box::new(missing(&tried.join("\n"))))
@@ -226,13 +233,18 @@ pub fn missing(detail: &str) -> MissingLibrary {
         install: DOWNLOADS.to_owned(),
         setting: (PDF_PREVIEWER, LIBRARY_SETTING),
         filters: vec![DialogFilter {
-            name: "pdfium library",
+            name: ext::i18n::label(t!("preview-office-pdfium-filter")),
             extensions: &["so", "dylib", "dll"],
         }],
         detail: format!(
-            "Download the build for this machine from the address above, unpack it and put {} \
-             beside the rick binary, or browse to it.\nLooked in:\n{detail}",
-            Pdfium::pdfium_platform_library_name().to_string_lossy()
+            "{}\n{}\n{detail}",
+            t!(
+                "preview-office-how-to-install-pdfium",
+                library = Pdfium::pdfium_platform_library_name()
+                    .to_string_lossy()
+                    .into_owned()
+            ),
+            t!("preview-office-looked-in")
         ),
     }
 }
@@ -250,10 +262,13 @@ pub fn dir_of(path: &Path) -> PathBuf {
     path.parent().map_or_else(PathBuf::new, Path::to_path_buf)
 }
 
-fn pdf_error(error: impl std::fmt::Display) -> Error {
+/// A PDF of LibreOffice that pdfium does not read; pdfium's own words are
+/// for the log.
+fn pdf_error(error: impl std::fmt::Debug) -> Error {
+    tracing::debug!(?error, "office: PDF not read");
     Error::Io(std::io::Error::new(
         std::io::ErrorKind::InvalidData,
-        error.to_string(),
+        t!("preview-office-pdf-unread"),
     ))
 }
 

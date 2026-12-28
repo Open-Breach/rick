@@ -195,17 +195,30 @@ pub enum Slot {
     End,
 }
 
+impl Slot {
+    /// The room for the text of a row `row` wide whose control takes
+    /// `control`, which is what [`Slot::Column`] gives it.
+    #[must_use]
+    pub fn text_width(self, row: f32, control: f32) -> f32 {
+        let control = match self {
+            Self::Column(width) => width,
+            Self::End => control,
+        };
+        row - control.min(row - TEXT_MIN).max(0.0) - TEXT_GAP
+    }
+}
+
 /// A row with its text at the left and its control at the right, in
 /// `rect`: `control` lays the control out in its `slot`, centred on the
 /// row's height, and `text` takes what the control leaves, centred on
-/// the same line.
+/// the same line. Returns what `control` does and the width it took.
 pub fn trailing<R>(
     ui: &mut egui::Ui,
     rect: Rect,
     text: &Text<'_>,
     slot: Slot,
     control: impl FnOnce(&mut egui::Ui) -> R,
-) -> R {
+) -> (R, f32) {
     let (left, layout) = match slot {
         Slot::Column(width) => (
             rect.right() - width.min(rect.width() - TEXT_MIN).max(0.0),
@@ -231,7 +244,7 @@ pub fn trailing<R>(
         ui,
         Rect::from_min_max(rect.min, pos2(control_left - TEXT_GAP, rect.bottom())),
     );
-    result
+    (result, rect.right() - control_left)
 }
 
 /// A row of a form's grid in `rect`: `text` in the label column, `label`
@@ -325,11 +338,12 @@ mod tests {
             {
                 #[allow(clippy::cast_precision_loss)]
                 let rect = ROW.translate(vec2(0.0, 60.0 * index as f32));
-                let slot = trailing(ui, rect, text, Slot::Column(250.0), |ui| {
+                let (slot, width) = trailing(ui, rect, text, Slot::Column(250.0), |ui| {
                     let (slot, _) = ui.allocate_exact_size(fill(ui, 36.0), Sense::hover());
                     slot
                 });
                 assert!((slot.center().y - rect.center().y).abs() < 0.01);
+                assert!((width - 250.0).abs() < 0.01, "{width}");
                 assert!(
                     text.galleys(ui, slot.left() - TEXT_GAP - rect.left())
                         .0
@@ -347,7 +361,7 @@ mod tests {
                 assert!((slot.width() - 250.0).abs() < 0.01, "{slot:?}");
             }
             // A column wider than the row leaves the text its share.
-            let wide = trailing(
+            let (wide, _) = trailing(
                 ui,
                 ROW,
                 &Text::new("Language", None),
@@ -359,7 +373,7 @@ mod tests {
                 "{wide:?}"
             );
             // A switch stands at the row's end, as wide as it is.
-            let end = trailing(
+            let (end, width) = trailing(
                 ui,
                 ROW,
                 &Text::new("Zebra stripes", None),
@@ -368,6 +382,7 @@ mod tests {
             );
             assert!((end.right() - ROW.right()).abs() < 0.01, "{end:?}");
             assert!((end.width() - 32.0).abs() < 0.01);
+            assert!((width - 32.0).abs() < 0.01, "{width}");
             assert!((end.center().y - ROW.center().y).abs() < 0.01);
         });
     }

@@ -1,17 +1,19 @@
 use std::collections::HashMap;
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use ext::platform::{ConfigDir, Fake, fs as pfs};
 use ext::runtime::JobEvent;
 use ext::{
     ActionCtx, ActionOutcome, Availability, CellValue, CliCtx, CliOutcome, DecorateCtx, Depth,
     Form, Invocation, Level, ListOptions, PaneId, Provider, Registry, UiHost, Value, Values,
 };
 use futures::StreamExt;
+use platform::{ConfigDir, Fake};
 use runtime::JobRunner;
+use sys::fs as pfs;
 use types::{Attrs, CancelToken, Entry, EntryId, EntryKind, Error, Location, ProviderId};
 
 use super::*;
@@ -134,7 +136,7 @@ fn harness_with_libraries(names: &[&str]) -> Harness {
 fn harness_on(extension: &InstallerExtension) -> Harness {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let mut registry = Registry::with_platform(fake.clone());
+    let mut registry = Registry::with_host(platform::lend(fake.clone()));
     registry.load(extension).unwrap_or_else(|e| panic!("{e}"));
     let fixtures = Fixture::ALL
         .iter()
@@ -162,7 +164,7 @@ impl Harness {
     }
 
     fn layout(&self) -> Layout {
-        Layout::user(&*self.fake)
+        Layout::user(&*platform::lend(self.fake.clone())).unwrap_or_else(|e| panic!("{e}"))
     }
 
     fn archive(&self, fixture: Fixture) -> &Path {
@@ -175,7 +177,7 @@ impl Harness {
         Entry {
             id: EntryId::new(ProviderId::LOCAL, u128::from(meta.len()) + 1),
             name: fixture.file_name().to_owned(),
-            path: ext::platform::paths::from_path(path),
+            path: sys::paths::from_path(path),
             kind: EntryKind::File,
             size: Some(meta.len()),
             created: None,
@@ -189,10 +191,7 @@ impl Harness {
     fn ctx_archive(&self, fixture: Fixture) -> ActionCtx {
         ActionCtx {
             pane: PaneId(1),
-            location: Location::new(
-                ProviderId::LOCAL,
-                ext::platform::paths::from_path(self.dir.path()),
-            ),
+            location: Location::new(ProviderId::LOCAL, sys::paths::from_path(self.dir.path())),
             selection: vec![self.archive_entry(fixture)],
             invoked_from: Invocation::ContextMenu,
             other: None,
@@ -233,7 +232,7 @@ impl Harness {
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default(),
-            path: ext::platform::paths::from_path(path),
+            path: sys::paths::from_path(path),
             kind: if meta.is_dir() {
                 EntryKind::Dir
             } else {
@@ -252,10 +251,7 @@ impl Harness {
     fn ctx_selection(&self, selection: Vec<Entry>) -> ActionCtx {
         ActionCtx {
             pane: PaneId(1),
-            location: Location::new(
-                ProviderId::LOCAL,
-                ext::platform::paths::from_path(self.dir.path()),
-            ),
+            location: Location::new(ProviderId::LOCAL, sys::paths::from_path(self.dir.path())),
             selection,
             invoked_from: Invocation::ContextMenu,
             other: None,
@@ -356,10 +352,8 @@ impl Harness {
             },
             outcome => outcome,
         };
-        self.settle();
         let mut results = Vec::new();
-        let mut events = self.events.lock().unwrap_or_else(PoisonError::into_inner);
-        while let Ok(event) = events.try_recv() {
+        for event in self.reported() {
             match event {
                 JobEvent::Finished { result, .. } => results.push(result),
                 JobEvent::Progress {
@@ -390,6 +384,32 @@ impl Harness {
         let deadline = Instant::now() + Duration::from_secs(30);
         while !self.jobs.running().is_empty() {
             assert!(Instant::now() < deadline, "jobs did not finish");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// What the jobs reported once all have ended. A job leaves the running
+    /// list a moment before its result is published, so each one that
+    /// started is followed to its result.
+    fn reported(&self) -> Vec<JobEvent> {
+        self.settle();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut events = self.events.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut reported = Vec::new();
+        let mut open = 0;
+        loop {
+            while let Ok(event) = events.try_recv() {
+                match event {
+                    JobEvent::Started { .. } => open += 1,
+                    JobEvent::Finished { .. } => open -= 1,
+                    JobEvent::Progress { .. } => {}
+                }
+                reported.push(event);
+            }
+            if open == 0 {
+                return reported;
+            }
+            assert!(Instant::now() < deadline, "a job gave no result");
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -446,6 +466,11 @@ fn files_under(dir: &Path) -> Vec<String> {
     }
     out.sort();
     out
+}
+
+/// The English messages, for a test that loads no extension.
+fn english() {
+    ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
 }
 
 fn text_of(error: &Error) -> String {
@@ -552,6 +577,30 @@ fn the_extension_registers_the_view_the_columns_and_the_actions() {
     assert!(matches!(outcome, ActionOutcome::Navigate(to) if to == location()));
 }
 
+/// Every category of the form has a name, and a job is called in English
+/// what the acceptance tests look for.
+#[test]
+fn the_categories_and_the_reading_jobs_have_their_names() {
+    let h = harness();
+    assert_eq!(
+        ext::t!("installer-reading-archive"),
+        actions::READING_ARCHIVE
+    );
+    assert_eq!(
+        ext::t!("installer-reading-appimage"),
+        actions::READING_APPIMAGE
+    );
+    if !supported() {
+        return;
+    }
+    h.install(Fixture::GuiWithDesktop, Vec::new());
+    let form = h.ui.last_form();
+    let ext::FieldKind::Choice { options, .. } = field(&form, "category") else {
+        panic!("the category is a choice");
+    };
+    assert_eq!(options, &detect::CATEGORIES);
+}
+
 /// `rick install <archive>` (specs/system-integration.md §4): the
 /// manifest declares the command, the registry holds it, and it opens the
 /// install form on the archive named relative to the caller's directory;
@@ -575,7 +624,7 @@ fn the_install_command_opens_the_form_on_an_archive_from_the_command_line() {
         args: args.iter().map(|a| (*a).to_owned()).collect(),
         cwd: cwd.clone(),
         pane: PaneId(1),
-        location: Location::new(ProviderId::LOCAL, ext::platform::paths::from_path(&cwd)),
+        location: Location::new(ProviderId::LOCAL, sys::paths::from_path(&cwd)),
     };
     let name = Fixture::GuiWithDesktop.file_name();
     if !supported() {
@@ -1068,7 +1117,7 @@ fn the_form_defaults_follow_the_kind() {
         .collect();
     assert_eq!(commands.len(), 1, "{commands:?}");
     assert_eq!(
-        commands[0].label,
+        commands[0].label.get(),
         "Link command vendor-app → current/bin/app"
     );
     // What was written: one link named after the id, the desktop entry
@@ -1566,7 +1615,7 @@ fn uninstall_of_an_older_record_takes_a_link_into_the_app_folder_only() {
     let elsewhere = h.home().join("elsewhere");
     fs::write(&elsewhere, "x").unwrap_or_else(|e| panic!("{e}"));
     fs::remove_file(&link).unwrap_or_else(|e| panic!("{e}"));
-    ext::platform::fs::symlink(&elsewhere, &link).unwrap_or_else(|e| panic!("{e}"));
+    sys::fs::symlink(&elsewhere, &link).unwrap_or_else(|e| panic!("{e}"));
 
     h.ok(UNINSTALL, h.ctx_view(vec![h.row("Fixture GUI")]));
     assert!(
@@ -1730,7 +1779,7 @@ fn a_command_in_the_way_says_what_is_there_and_how_to_go_on() {
     let cases: [(&str, &dyn Fn()); 5] = [
         ("a program or script (", &|| {
             fs::write(&link, "#!/bin/sh\necho mine\n").unwrap_or_else(|e| panic!("{e}"));
-            ext::platform::fs::set_unix_mode(&link, 0o755).unwrap_or_else(|e| panic!("{e}"));
+            sys::fs::set_unix_mode(&link, 0o755).unwrap_or_else(|e| panic!("{e}"));
         }),
         ("a file (", &|| {
             fs::write(&link, "notes").unwrap_or_else(|e| panic!("{e}"));
@@ -1739,12 +1788,10 @@ fn a_command_in_the_way_says_what_is_there_and_how_to_go_on() {
             fs::create_dir(&link).unwrap_or_else(|e| panic!("{e}"));
         }),
         ("a link to /bin/sh", &|| {
-            ext::platform::fs::symlink(Path::new("/bin/sh"), &link)
-                .unwrap_or_else(|e| panic!("{e}"));
+            sys::fs::symlink(Path::new("/bin/sh"), &link).unwrap_or_else(|e| panic!("{e}"));
         }),
         ("a link to /nowhere/gossip, which no longer exists", &|| {
-            ext::platform::fs::symlink(Path::new("/nowhere/gossip"), &link)
-                .unwrap_or_else(|e| panic!("{e}"));
+            sys::fs::symlink(Path::new("/nowhere/gossip"), &link).unwrap_or_else(|e| panic!("{e}"));
         }),
     ];
     for (holder, make) in cases {
@@ -1787,7 +1834,7 @@ fn a_command_in_the_way_says_what_is_there_and_how_to_go_on() {
             .iter()
             .find(|f| f.key == "cmd0")
             .unwrap_or_else(|| panic!("no command box"));
-        assert_eq!(gossip.label, "Link command gossip → current/gossip");
+        assert_eq!(gossip.label.get(), "Link command gossip → current/gossip");
     }
 }
 
@@ -1867,7 +1914,7 @@ fn a_toolchain_links_its_commands_or_goes_on_the_path() {
         );
     }
     let script = layout.version_dir("fixtool", "1.2.0").join("bin/fixscript");
-    let mode = ext::platform::fs::unix_mode(&script)
+    let mode = sys::fs::unix_mode(&script)
         .unwrap_or_else(|e| panic!("{e}"))
         .unwrap_or_default();
     assert_eq!(
@@ -1976,7 +2023,7 @@ fn hostile_entries_are_left_out_and_nothing_runs() {
         fs::symlink_metadata(version_dir.join("pipe")).is_err(),
         "the FIFO is skipped"
     );
-    let suid = ext::platform::fs::unix_mode(&version_dir.join("suid"))
+    let suid = sys::fs::unix_mode(&version_dir.join("suid"))
         .unwrap_or_else(|e| panic!("{e}"))
         .unwrap_or_default();
     assert_eq!(suid & 0o4000, 0, "set-uid stripped: {suid:o}");
@@ -2144,7 +2191,9 @@ fn orphaned_staging_folders_are_listed_and_removed() {
             .availability(&h.ctx_view(vec![rows[0].clone()])),
         Availability::Hidden
     );
-    h.ok(REMOVE_STAGING, h.ctx_view(vec![rows[0].clone()]));
+    let removed = h.ok(REMOVE_STAGING, h.ctx_view(vec![rows[0].clone()]));
+    // A big folder takes its time, which the window does not wait for.
+    assert!(matches!(removed, ActionOutcome::Started(_)), "{removed:?}");
     assert!(!staging.exists());
     let rows = h.rows();
     assert!(rows.is_empty(), "{rows:?}");
@@ -2307,14 +2356,15 @@ kind = "symlink"
     let again = Record::parse(&record.to_toml()).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(again, record);
     assert!(Record::parse("id = 1").is_err());
-    let fake = Fake::new().unwrap_or_else(|e| panic!("{e}"));
-    let layout = Layout::user(&fake);
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let host = platform::lend(fake.clone());
+    let layout = Layout::user(&*host).unwrap_or_else(|e| panic!("{e}"));
     let home = fake.home_dir();
     assert_eq!(layout.apps_root(), home.join(".local/opt"));
     assert_eq!(layout.tilde(&home.join(".local/bin/x")), "~/.local/bin/x");
     assert_eq!(layout.expand("~/.local/bin/x"), home.join(".local/bin/x"));
     assert_eq!(layout.expand("/opt/x"), PathBuf::from("/opt/x"));
-    let system = Layout::system(&fake);
+    let system = Layout::system(&*host).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(system.apps_root(), PathBuf::from("/opt"));
     assert_eq!(system.bin_dir(), PathBuf::from("/usr/local/bin"));
     assert_eq!(
@@ -2397,7 +2447,7 @@ fn the_path_file_keeps_the_rick_commands_block() {
         return;
     }
     let layout = h.layout();
-    let (begin, end) = ext::platform::integration::COMMAND_BLOCK;
+    let (begin, end) = sys::command_block::COMMAND_BLOCK;
     let block = format!("{begin}\nrick() {{ \"/elsewhere/rick\" \"$@\"; }}\n{end}\n");
     fs::create_dir_all(h.home().join(".config/fish/conf.d")).unwrap_or_else(|e| panic!("{e}"));
     let fish_file = h.home().join(".config/fish/conf.d/rick.fish");
@@ -2449,12 +2499,12 @@ fn unpacked_rick(folder: &Path) {
         "share/applications/rick.desktop",
         b"[Desktop Entry]\nName=Rick\nExec=rick %U\n",
     );
-    ext::platform::fs::symlink(
+    sys::fs::symlink(
         Path::new("libext_git.so"),
         &folder.join("plugins/git/libext_git.so.1"),
     )
     .unwrap_or_else(|e| panic!("{e}"));
-    ext::platform::fs::symlink(
+    sys::fs::symlink(
         Path::new("/etc/hostname"),
         &folder.join("plugins/git/outside"),
     )
@@ -2528,7 +2578,7 @@ fn install_rick_command(h: &Harness) -> (Arc<dyn ext::CliCommand>, impl Fn(&[&st
         args: args.iter().map(|a| (*a).to_owned()).collect(),
         cwd: cwd.clone(),
         pane: PaneId(1),
-        location: Location::new(ProviderId::LOCAL, ext::platform::paths::from_path(&cwd)),
+        location: Location::new(ProviderId::LOCAL, sys::paths::from_path(&cwd)),
     };
     (command, ctx)
 }
@@ -2548,10 +2598,8 @@ fn install_rick_result(h: &Harness, args: &[&str]) -> Result<(), Error> {
         matches!(outcome, CliOutcome::Outcome(ActionOutcome::Started(_))),
         "one job, no form: {outcome:?}"
     );
-    h.settle();
-    let mut events = h.events.lock().unwrap_or_else(PoisonError::into_inner);
     let mut ended = Ok(());
-    while let Ok(event) = events.try_recv() {
+    for event in h.reported() {
         if let JobEvent::Finished { result, .. } = event {
             ended = result;
         }
@@ -2630,6 +2678,7 @@ fn a_shared_folder_gives_only_ricks_files_and_ignores_what_grows_there() {
 /// copied, the refusal is about a folder, not about an archive.
 #[test]
 fn a_folder_that_grows_while_it_is_copied_is_refused_in_words_about_a_folder() {
+    english();
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let folder = dir.path().join("rick-0.6.2-linux-arm64");
     unpacked_rick(&folder);
@@ -2738,7 +2787,7 @@ fn the_install_rick_command_copies_the_folder_to_the_standard_location() {
         fs::read(version.join("rick")).ok(),
         Some(tiny_elf(this_machine(), &[]))
     );
-    let mode = ext::platform::fs::unix_mode(&version.join("rick"))
+    let mode = sys::fs::unix_mode(&version.join("rick"))
         .ok()
         .flatten()
         .unwrap_or(0);
@@ -2879,10 +2928,10 @@ fn run_is_not_offered_inside_the_mount_of_a_running_appimage() {
     let volume = |name: &str, fs_type: &str| {
         let mount_point = h.dir.path().join(name);
         fs::create_dir(&mount_point).unwrap_or_else(|e| panic!("{e}"));
-        h.fake.add_volume(ext::platform::Volume {
+        h.fake.add_volume(platform::Volume {
             name: name.to_owned(),
             mount_point: mount_point.clone(),
-            kind: ext::platform::VolumeKind::Fixed,
+            kind: platform::VolumeKind::Fixed,
             fs_type: fs_type.to_owned(),
             device: None,
             total: None,
@@ -2915,6 +2964,71 @@ fn run_is_not_offered_inside_the_mount_of_a_running_appimage() {
             Availability::Enabled
         );
     }
+}
+
+/// The machine, with the threads its volumes are read on.
+struct Machine {
+    host: Arc<dyn ext::Host>,
+    asked: Mutex<Vec<std::thread::ThreadId>>,
+}
+
+impl ext::Host for Machine {
+    fn config_dir(&self) -> Result<PathBuf, Error> {
+        self.host.config_dir()
+    }
+    fn home_dir(&self) -> Result<PathBuf, Error> {
+        self.host.home_dir()
+    }
+    fn volumes(&self) -> Result<Vec<ext::host::Volume>, Error> {
+        let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        asked.push(std::thread::current().id());
+        self.host.volumes()
+    }
+}
+
+/// The volumes may be slow to read, and a menu is open on the thread that
+/// asks: they are read on another, only for a folder that is named like a
+/// mount, and once.
+#[test]
+fn the_volumes_are_not_read_while_a_menu_waits() {
+    if !supported() {
+        return;
+    }
+    let h = harness();
+    let machine = Arc::new(Machine {
+        host: platform::lend(h.fake.clone()),
+        asked: Mutex::default(),
+    });
+    let mut registry = Registry::with_host(machine.clone());
+    registry
+        .load(&InstallerExtension::new())
+        .unwrap_or_else(|e| panic!("{e}"));
+    let run = registry
+        .actions()
+        .iter()
+        .find(|action| action.id() == RUN)
+        .unwrap_or_else(|| panic!("no Run"));
+    let asked = || {
+        let asked = machine.asked.lock();
+        asked.unwrap_or_else(PoisonError::into_inner).clone()
+    };
+    let image = tiny_appimage(this_machine(), 2, &[]);
+    let plain = h.file("Fix.AppImage", &image, 0o755);
+    assert_eq!(run.availability(&h.ctx_file(&plain)), Availability::Enabled);
+    assert!(asked().is_empty(), "nothing to ask about");
+
+    // A folder that has only the name.
+    fs::create_dir(h.dir.path().join(".mount_left")).unwrap_or_else(|e| panic!("{e}"));
+    let left = h.file(".mount_left/Fix.AppImage", &image, 0o755);
+    assert_eq!(run.availability(&h.ctx_file(&left)), Availability::Hidden);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while run.availability(&h.ctx_file(&left)) != Availability::Enabled {
+        assert!(Instant::now() < deadline, "the volumes were not read");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let asked = asked();
+    assert_eq!(asked.len(), 1, "once");
+    assert_ne!(asked[0], std::thread::current().id());
 }
 
 /// *Run* is in the menu of one AppImage on the local file system and of
@@ -3307,7 +3421,7 @@ fn an_appimage_installs_as_one_file_and_the_download_is_left_as_it_was() {
         .collect();
     assert_eq!(commands.len(), 1, "{commands:?}");
     assert_eq!(
-        commands[0].label,
+        commands[0].label.get(),
         "Link command fixapp → current/fixapp.AppImage"
     );
     assert!(
@@ -3495,7 +3609,7 @@ fn an_appimage_without_a_version_waits_for_the_user_to_type_one() {
         ext::FieldKind::Text { value, .. } if value.is_empty()
     ));
     assert_eq!(
-        version.required.as_deref(),
+        version.warning.as_deref(),
         Some("Couldn't read the version from the AppImage — please enter it.")
     );
     assert!(
@@ -3753,7 +3867,7 @@ fn force_arch_on_the_command_line_overrides_the_architecture_and_nothing_else() 
             args: args.iter().map(|a| (*a).to_owned()).collect(),
             cwd: cwd.clone(),
             pane: PaneId(1),
-            location: Location::new(ProviderId::LOCAL, ext::platform::paths::from_path(&cwd)),
+            location: Location::new(ProviderId::LOCAL, sys::paths::from_path(&cwd)),
         };
         let outcome = command.run(ctx, &h.jobs, &h.ui)?;
         let CliOutcome::Outcome(ActionOutcome::Later(later)) = outcome else {
@@ -3821,7 +3935,7 @@ fn force_arch_on_the_command_line_overrides_the_architecture_and_nothing_else() 
             args: args.iter().map(|a| (*a).to_owned()).collect(),
             cwd: cwd.clone(),
             pane: PaneId(1),
-            location: Location::new(ProviderId::LOCAL, ext::platform::paths::from_path(&cwd)),
+            location: Location::new(ProviderId::LOCAL, sys::paths::from_path(&cwd)),
         };
         assert!(
             matches!(
@@ -3858,10 +3972,7 @@ fn the_command_line_and_update_from_archive_take_an_appimage() {
                     args: vec![name.to_owned()],
                     cwd: cwd.clone(),
                     pane: PaneId(1),
-                    location: Location::new(
-                        ProviderId::LOCAL,
-                        ext::platform::paths::from_path(&cwd),
-                    ),
+                    location: Location::new(ProviderId::LOCAL, sys::paths::from_path(&cwd)),
                 },
                 &h.jobs,
                 &h.ui,
@@ -4059,12 +4170,12 @@ fn an_install_without_fuse2_works_and_carries_the_warning_in_its_summary() {
     let h = harness_with_libraries(&[]);
     h.install_file(&h.appimage(AppImageFixture::Fuse2), Vec::new());
     let (text, problem) = warning(&h.ui.last_rows()).unwrap_or_else(|| panic!("a warning row"));
-    assert_eq!(text, appimage::FUSE2_WARNING);
+    assert_eq!(text, appimage::fuse2_warning());
     assert_eq!(problem, None, "the warning holds nothing back");
     assert_eq!(h.current("fixfuse"), "1.0.0", "the install works");
     let said = summary(&h);
     assert!(said.starts_with("Fixfuse 1.0.0 installed."), "{said}");
-    assert!(said.ends_with(appimage::FUSE2_WARNING), "{said}");
+    assert!(said.ends_with(&appimage::fuse2_warning()), "{said}");
     for line in [
         "FUSE 2 is required to run this AppImage",
         "sudo apt install libfuse2 (libfuse2t64 on Ubuntu 24.04 and later)",
@@ -4168,4 +4279,119 @@ fn the_appimage_fixtures_are_the_ones_of_the_specs_table() {
         "{error:?}"
     );
     assert!(h.fake.ran().is_empty(), "nothing is started");
+}
+
+/// Unpacks a tar and a zip of these entries, `(path, link target or
+/// content, whether it is a link)`, into an empty folder beside `outside`,
+/// and hands the folder and what was left out to `look`.
+fn unpacked(entries: &[(&str, &str, bool)], look: &dyn Fn(&Path, &[String])) {
+    for zipped in [false, true] {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let path = dir.path().join("made");
+        let file = fs::File::create(&path).unwrap_or_else(|e| panic!("{e}"));
+        if zipped {
+            let mut zip = zip::ZipWriter::new(file);
+            let options = zip::write::SimpleFileOptions::default();
+            for (name, text, link) in entries {
+                if *link {
+                    zip.add_symlink(*name, *text, options)
+                } else {
+                    zip.start_file(*name, options)
+                        .and_then(|()| zip.write_all(text.as_bytes()).map_err(Into::into))
+                }
+                .unwrap_or_else(|e| panic!("{e}"));
+            }
+            zip.finish().unwrap_or_else(|e| panic!("{e}"));
+        } else {
+            let mut tar = tar::Builder::new(file);
+            for (name, text, link) in entries {
+                let mut header = tar::Header::new_gnu();
+                header.set_mode(0o755);
+                if *link {
+                    header.set_entry_type(tar::EntryType::Symlink);
+                    header.set_size(0);
+                    tar.append_link(&mut header, name, text)
+                } else {
+                    header.set_size(text.len() as u64);
+                    tar.append_data(&mut header, name, text.as_bytes())
+                }
+                .unwrap_or_else(|e| panic!("{e}"));
+            }
+            tar.finish().unwrap_or_else(|e| panic!("{e}"));
+        }
+        let format = if zipped {
+            Format::Zip
+        } else {
+            Format::Tar(archive::Codec::Plain)
+        };
+        let dest = dir.path().join("dest");
+        for folder in [&dest, &dir.path().join("outside")] {
+            fs::create_dir(folder).unwrap_or_else(|e| panic!("{e}"));
+        }
+        let index = archive::index(&path, format).unwrap_or_else(|e| panic!("{e}"));
+        let skipped = archive::extract(
+            &path,
+            format,
+            &index,
+            &dest,
+            &CancelToken::new(),
+            &mut |_| {},
+        )
+        .unwrap_or_else(|e| panic!("{format:?}: {e}"));
+        let skipped: Vec<String> = skipped.entries.into_iter().map(|(path, _)| path).collect();
+        look(&dest, &skipped);
+    }
+}
+
+/// Read as text both links stay in the folder; the second leaves it by way
+/// of the first. Nothing is written or changed behind it, and it is not
+/// kept.
+#[test]
+fn a_link_that_leaves_by_way_of_another_is_left_out() {
+    if !supported() {
+        return;
+    }
+    let entries = [
+        ("app/a/b/up", "../..", true),
+        ("app/out", "a/b/up/../outside", true),
+        ("app/out/marker", "x", false),
+        ("app/out/link", "marker", true),
+        ("app/via", "out/deeper", true),
+        ("app/last", "last", false),
+    ];
+    unpacked(&entries, &|dest, skipped| {
+        assert_eq!(
+            skipped,
+            ["app/out/marker", "app/out/link", "app/out", "app/via"]
+        );
+        let outside = dest.with_file_name("outside");
+        assert!(fs::read_dir(outside).is_ok_and(|mut d| d.next().is_none()));
+        assert!(fs::symlink_metadata(dest.join("out")).is_err());
+        assert!(dest.join("a/b/up").is_dir(), "the first one stays inside");
+        assert!(dest.join("last").is_file());
+    });
+}
+
+/// A second name for a folder inside the app, and links between the
+/// versions of a library, are followed; a file that has its place already
+/// under the other name counts as written twice.
+#[test]
+fn links_inside_the_app_are_kept_and_followed() {
+    if !supported() {
+        return;
+    }
+    let entries = [
+        ("app/lib64", "lib", true),
+        ("app/lib64/early.so", "early", false),
+        ("app/lib/liba.so.1", "a", false),
+        ("app/lib/liba.so", "liba.so.1", true),
+        ("app/lib64/liba.so", "other", false),
+    ];
+    unpacked(&entries, &|dest, skipped| {
+        assert_eq!(skipped, ["app/lib64/liba.so"]);
+        let text = |path: &str| fs::read_to_string(dest.join(path)).ok();
+        assert_eq!(text("lib/early.so").as_deref(), Some("early"));
+        assert_eq!(text("lib64/liba.so").as_deref(), Some("a"));
+        assert!(fs::symlink_metadata(dest.join("lib64")).is_ok_and(|m| m.is_symlink()));
+    });
 }

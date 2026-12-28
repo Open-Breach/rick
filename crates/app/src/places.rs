@@ -6,13 +6,15 @@
 //! system does not have, and writes the file; from then on the file is the
 //! list, edited through the side panel.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use model::Place;
 use platform::{StandardFolder, StandardFolders};
 use serde::{Deserialize, Serialize};
 use types::{Error, Location};
 use vfs_rick::Virtual;
+
+use crate::config_file::Kind;
 
 /// The file name under the config directory.
 pub const PLACES_FILE: &str = "places.toml";
@@ -93,27 +95,25 @@ pub fn load(path: &Path) -> Result<Option<Vec<Place>>, Error> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(Error::from_io(error)),
     };
-    let file: File = toml::from_str(&text).map_err(|error| {
-        Error::Io(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            error.to_string(),
-        ))
-    })?;
+    let file: File =
+        toml::from_str(&text).map_err(|error| crate::config_file::not_parsed(&text, &error))?;
     Ok(Some(file.place))
 }
 
-/// Writes the list through a temporary file and a rename.
-///
-/// # Errors
-///
-/// The I/O error.
-pub fn save(path: &Path, places: &[Place]) -> Result<(), Error> {
-    let file = File {
-        place: places.to_vec(),
-    };
-    let text = toml::to_string_pretty(&file)
-        .map_err(|error| Error::Io(std::io::Error::other(error.to_string())))?;
-    crate::session::write_atomically(path, &text)
+/// How `places.toml` at `path` is written, for the saver: through a
+/// temporary file and a rename.
+pub(crate) fn kind(path: PathBuf) -> Kind<Vec<Place>> {
+    Kind {
+        path,
+        text: |places| {
+            let file = File {
+                place: places.clone(),
+            };
+            toml::to_string_pretty(&file)
+                .map_err(|error| Error::Io(std::io::Error::other(error.to_string())))
+        },
+        parses: |text| toml::from_str::<File>(text).is_ok(),
+    }
 }
 
 #[cfg(test)]
@@ -154,7 +154,8 @@ mod tests {
             Place::new("Work", Location::new(vfs_local::PROVIDER_ID, "/srv/work")),
             Place::new("Trash", Virtual::Trash.location()).with_icon("TRASH"),
         ];
-        save(&path, &places).unwrap_or_else(|e| panic!("{e}"));
+        let text = (kind(path.clone()).text)(&places).unwrap_or_else(|e| panic!("{e}"));
+        crate::session::write_atomically(&path, &text).unwrap_or_else(|e| panic!("{e}"));
         let text = std::fs::read_to_string(&path).unwrap_or_default();
         assert!(text.contains("[[place]]"), "{text}");
         assert!(text.contains("location = \"rick:trash\""), "{text}");

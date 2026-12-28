@@ -4,7 +4,7 @@
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
-use ext::platform::ImageFormat;
+use sys::ImageFormat;
 use types::Error;
 
 /// A compression codec: wrapped around a tar, or a file on its own.
@@ -330,7 +330,7 @@ impl Format {
                 .unwrap_or(0);
             file.seek(SeekFrom::Start(0)).map_err(Error::from_io)?;
             Self::by_magic(&head[..read], &descriptors[..marker])
-                .ok_or(Error::Unsupported("not an archive"))?
+                .ok_or_else(|| crate::unsupported("vfs-archive-not-an-archive"))?
         };
         // A codec file may hold a tar: the first decompressed block tells.
         if let Self::Single(codec) = format {

@@ -16,9 +16,10 @@
 
 use std::sync::Arc;
 
+use ext::i18n::label;
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Continuation, Field,
-    Form, FormLater, JobRunner, PreviewRow, Shortcut, UiHost, Values, t,
+    Form, FormLater, JobRunner, PreviewRow, Shortcut, Text, UiHost, Values, t,
 };
 use types::{Error, Location, Progress};
 
@@ -52,7 +53,7 @@ const FORWARD_ONLY: [&str; 3] = ["compression", "copies", "recordsize"];
 
 /// The standard values of a property with a list of choices; `None` for
 /// the sizes typed as text (`quota`, `refquota`).
-fn standard(property: &str) -> Option<&'static [&'static str]> {
+pub(crate) fn standard(property: &str) -> Option<&'static [&'static str]> {
     match property {
         "compression" => Some(&["off", "on", "lz4", "zstd", "gzip", "zle"]),
         "atime" | "relatime" => Some(&["on", "off"]),
@@ -267,7 +268,8 @@ impl Current {
             if text.is_empty() {
                 Wanted::Inherit
             } else {
-                match parse_size(text) {
+                // Typed as the dialogue writes a size, `1,5 GiB` in German.
+                match parse_size(&text.replace(&ext::i18n::decimal_mark(), ".")) {
                     Ok(Some(bytes)) => Wanted::Size(bytes),
                     Ok(None) => Wanted::Size(0),
                     Err(NotASize) => Wanted::Invalid(text.to_owned()),
@@ -477,7 +479,8 @@ pub fn read(zfs: &dyn Zfs, dataset: &str) -> Result<Current, Error> {
 /// dataset folder selected at the root of the `zfs` location.
 fn dataset_in(shared: &Shared, ctx: &ActionCtx) -> Option<String> {
     if let Some(dir) = local_path(&ctx.location) {
-        return shared.datasets.dataset_of(&dir).map(|fs| fs.name.clone());
+        let fs = shared.datasets.known()?.dataset_of(&dir)?;
+        return Some(fs.name.clone());
     }
     if ctx.location.provider != PROVIDER_ID || !matches!(target(&ctx.location), Ok(Target::Root)) {
         return None;
@@ -500,8 +503,8 @@ impl Action for EditProperties {
         EDIT
     }
 
-    fn label(&self) -> String {
-        t!("zfs-edit-properties")
+    fn label(&self) -> Text {
+        Text("zfs-edit-properties")
     }
 
     fn group(&self) -> ActionGroup {
@@ -527,7 +530,7 @@ impl Action for EditProperties {
         _ui: &dyn UiHost,
     ) -> Result<ActionOutcome, Error> {
         let dataset = dataset_in(&self.0, &ctx)
-            .ok_or(Error::Unsupported("the folder is in no ZFS dataset"))?;
+            .ok_or_else(|| Error::Unsupported(label(t!("zfs-no-dataset"))))?;
         let (sender, later) = FormLater::channel();
         let shared = Arc::clone(&self.0);
         let runner = jobs.clone();

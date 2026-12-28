@@ -8,20 +8,19 @@ use std::sync::Arc;
 
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Field, Form, Key,
-    Modifiers, Shortcut, UiHost,
+    Modifiers, Shortcut, Text, UiHost,
 };
 use platform::Application;
 use runtime::JobRunner;
 use types::Error;
 
+use crate::place::unsupported;
 use crate::{State, location_of, needs_entries};
 
 /// The file in the config directory that remembers the choice per type.
 pub const FILE: &str = crate::core_toml::FILE;
 /// The table in it.
 const TABLE: &str = "open_with";
-/// The last option of the application choice.
-const OTHER: &str = "Another program…";
 
 /// Opens the selection with a chosen application.
 pub(crate) struct OpenWith(pub(crate) Arc<State>);
@@ -58,8 +57,8 @@ impl Action for OpenWith {
     fn id(&self) -> ActionId {
         ActionId("core.open_with")
     }
-    fn label(&self) -> String {
-        t!("action-open-with")
+    fn label(&self) -> Text {
+        Text("action-open-with")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core
@@ -109,31 +108,34 @@ impl Action for OpenWith {
                 apps.insert(0, Application::executable(id));
             }
         }
-        let mut options: Vec<String> = apps.iter().map(|a| a.name.clone()).collect();
-        options.push(OTHER.to_owned());
+        let mut options: Vec<String> = apps.iter().map(name_of_program).collect();
+        // The last option: a program typed below.
+        options.push(t!("open-with-other"));
         let other_index = options.len() - 1;
         let label = match ctx.selection.len() {
-            1 => format!("Open {} with", first.name),
-            n => format!("Open {n} items with"),
+            1 => t!("open-with-title", name = first.name.as_str()),
+            n => t!("open-with-title-items", count = n),
         };
-        let form = Form::new(label, "Open")
-            .field(Field::choice("app", "Application", options, 0))
+        let form = Form::new(label, t!("open"))
+            .field(Field::choice(
+                "app",
+                t!("open-with-application"),
+                options,
+                0,
+            ))
             .field(Field::text(
                 "command",
-                "Program",
+                t!("open-with-program"),
                 "",
-                "a program on the PATH or its full path, for \"Another program\"",
+                t!("open-with-program-hint"),
             ))
             .field(Field::check(
                 "remember",
-                format!(
-                    "Remember for {}",
-                    match key.as_str() {
-                        "folder" => "folders".to_owned(),
-                        "none" => "files without an extension".to_owned(),
-                        ext => format!(".{ext} files"),
-                    }
-                ),
+                match key.as_str() {
+                    "folder" => t!("open-with-remember-folders"),
+                    "none" => t!("open-with-remember-no-extension"),
+                    ext => t!("open-with-remember-extension", extension = ext),
+                },
                 false,
             ));
         let Some(values) = ui.form(form) else {
@@ -143,13 +145,13 @@ impl Action for OpenWith {
         let command = values.text("command").trim().to_owned();
         let app = if chosen >= other_index || apps.is_empty() {
             if command.is_empty() {
-                return Err(Error::Unsupported("name the program to open with"));
+                return Err(unsupported(t!("open-with-no-program")));
             }
             Application::executable(&command)
         } else {
             apps.get(chosen)
                 .cloned()
-                .ok_or(Error::Unsupported("no such application"))?
+                .ok_or_else(|| unsupported(t!("open-with-no-application")))?
         };
         for entry in &ctx.selection {
             let path = self.0.os_path(&location_of(entry))?;
@@ -159,6 +161,16 @@ impl Action for OpenWith {
             remember(&file, &key, &app)?;
         }
         Ok(ActionOutcome::Done)
+    }
+}
+
+/// What a program is called in the list: its own name, but for the two the
+/// platform makes up in English where no program is registered.
+fn name_of_program(program: &Application) -> String {
+    match program.id.as_str() {
+        "xdg-open" => t!("open-with-system-default"),
+        "explorer.exe" => t!("open-with-file-explorer"),
+        _ => program.name.clone(),
     }
 }
 

@@ -16,6 +16,9 @@
 //! dragging, zoomed by the wheel, reset by a double-click) declares the
 //! gestures as [`PreviewControl::Pointer`] controls, and the pane hands it
 //! the movement through `set_control` instead of panning or scrolling.
+//! A document of several parts (a workbook's sheets, a database's tables, a
+//! book's chapters) shows one of them and offers the others as a
+//! [`PreviewControl::Choice`]; the second example below is one.
 //!
 //! # Worked example
 //!
@@ -77,9 +80,6 @@
 //!             _ => Err(Error::Unsupported("no such control")),
 //!         }
 //!     }
-//!     fn transport(&mut self) -> Option<&mut dyn Transport> {
-//!         None
-//!     }
 //! }
 //!
 //! #[async_trait]
@@ -131,7 +131,116 @@
 //! let req = RenderRequest { width: 10, height: 10, scale: 1.0, dark: false };
 //! assert!(matches!(doc.render(0, req), Ok(Frame::Text(block)) if block.text == "HI"));
 //! ```
+//!
+//! # A document of several parts
+//!
+//! A workbook with a grid per sheet. It holds the grid of one sheet and
+//! reads another when it is picked; `read_sheet` stands for the parsing,
+//! which looks at the token between two rows. The document changes only once
+//! the sheet is read, so a cancelled or failed choice leaves it as it was.
+//!
+//! ```
+//! use std::ops::Range;
+//! use std::sync::Arc;
+//!
+//! use ext::{
+//!     Content, ControlId, ControlValue, Frame, Grid, InfoSection, PreviewControl, PreviewDoc,
+//!     RenderRequest, Text, TextBlock, TextLayer, Transport,
+//! };
+//! use types::{CancelToken, Error};
+//!
+//! const SHEET: ControlId = ControlId("workbook.sheet");
+//!
+//! struct Sheet {
+//!     header: Vec<String>,
+//!     rows: Vec<Vec<String>>,
+//! }
+//!
+//! impl Grid for Sheet {
+//!     fn header(&self) -> &[String] {
+//!         &self.header
+//!     }
+//!     fn rows(&self) -> usize {
+//!         self.rows.len()
+//!     }
+//!     fn cells(&self, range: Range<usize>) -> Vec<Vec<String>> {
+//!         self.rows[range].to_vec()
+//!     }
+//! }
+//!
+//! fn read_sheet(name: &str, cancel: &CancelToken) -> Result<Sheet, Error> {
+//!     let mut rows = Vec::new();
+//!     for row in 1..=3 {
+//!         if cancel.is_cancelled() {
+//!             return Err(Error::Cancelled);
+//!         }
+//!         rows.push(vec![format!("{name} {row}")]);
+//!     }
+//!     Ok(Sheet { header: vec![name.to_owned()], rows })
+//! }
+//!
+//! struct Workbook {
+//!     names: Arc<[String]>,
+//!     current: usize,
+//!     sheet: Arc<Sheet>,
+//! }
+//!
+//! impl PreviewDoc for Workbook {
+//!     fn content(&self) -> Option<Content> {
+//!         Some(Content::Grid(self.sheet.clone()))
+//!     }
+//!     fn controls(&self) -> Vec<PreviewControl> {
+//!         // A workbook of one sheet has nothing to pick.
+//!         if self.names.len() < 2 {
+//!             return Vec::new();
+//!         }
+//!         vec![PreviewControl::Choice {
+//!             id: SHEET,
+//!             label: Text("workbook-sheet"),
+//!             names: Arc::clone(&self.names),
+//!             current: self.current,
+//!         }]
+//!     }
+//!     fn set_control(&mut self, id: ControlId, value: ControlValue) -> Result<(), Error> {
+//!         match (id, value) {
+//!             (SHEET, ControlValue::Choice { index, cancel }) => {
+//!                 let name = self.names.get(index).ok_or(Error::Unsupported("no such sheet"))?;
+//!                 self.sheet = Arc::new(read_sheet(name, &cancel)?);
+//!                 self.current = index;
+//!                 Ok(())
+//!             }
+//!             _ => Err(Error::Unsupported("no such control")),
+//!         }
+//!     }
+//!     fn render(&mut self, _page: usize, _req: RenderRequest) -> Result<Frame, Error> {
+//!         let text = self.sheet.rows.iter().map(|row| row.join("\t")).collect::<Vec<_>>().join("\n");
+//!         Ok(Frame::Text(TextBlock { text, language: None, spans: Vec::new() }))
+//!     }
+//!     // ...
+//!     # fn pages(&self) -> Option<usize> { None }
+//!     # fn text_layer(&self) -> Option<&TextLayer> { None }
+//!     # fn sections(&self) -> Vec<InfoSection> { Vec::new() }
+//!     # fn status(&self) -> Vec<String> { Vec::new() }
+//! }
+//!
+//! let names: Arc<[String]> = ["Income", "Costs"].map(str::to_owned).into();
+//! let sheet = Arc::new(read_sheet("Income", &CancelToken::new()).unwrap());
+//! let mut doc = Workbook { names, current: 0, sheet };
+//!
+//! doc.set_control(SHEET, ControlValue::Choice { index: 1, cancel: CancelToken::new() }).unwrap();
+//! assert!(matches!(doc.controls()[0], PreviewControl::Choice { current: 1, .. }));
+//! let Some(Content::Grid(grid)) = doc.content() else { panic!("a grid") };
+//! assert_eq!(grid.header(), ["Costs"]);
+//!
+//! // Given up while it was read: the document stays on the sheet it had.
+//! let cancel = CancelToken::new();
+//! cancel.cancel();
+//! let given_up = doc.set_control(SHEET, ControlValue::Choice { index: 0, cancel });
+//! assert!(matches!(given_up, Err(Error::Cancelled)));
+//! assert!(matches!(doc.controls()[0], PreviewControl::Choice { current: 1, .. }));
+//! ```
 
+use std::fmt::Write as _;
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -139,6 +248,8 @@ use std::time::{Duration, SystemTime};
 use async_trait::async_trait;
 use types::{CancelToken, Entry, EntryKind, Error, ExtId, Location};
 
+use crate::buffer::Buffer;
+use crate::i18n::Text;
 use crate::provider::Provider;
 
 /// What size a frame is wanted at.
@@ -202,7 +313,7 @@ pub enum Frame {
         /// Height in pixels.
         height: u32,
         /// `width * height * 4` bytes.
-        data: Arc<[u8]>,
+        data: Buffer,
     },
     /// Text for the UI to lay out.
     Text(TextBlock),
@@ -219,13 +330,18 @@ pub enum Frame {
 /// set. While `playing` is `true` the UI renders again every frame; the
 /// document's `render` returns the latest video frame (or the waveform
 /// with the position marked) each time.
-pub trait Transport {
+///
+/// It is an object of its own beside the document, which is away on a
+/// worker thread while a frame is drawn: the pane keeps it and may use it
+/// at any time, also from another thread than the one that draws. All of it
+/// answers without waiting.
+pub trait Transport: Send + Sync {
     /// Starts or resumes playback.
-    fn play(&mut self);
+    fn play(&self);
     /// Pauses playback.
-    fn pause(&mut self);
+    fn pause(&self);
     /// Jumps to a position.
-    fn seek(&mut self, to: Duration);
+    fn seek(&self, to: Duration);
     /// Current position.
     fn position(&self) -> Duration;
     /// Total length, when known.
@@ -238,7 +354,7 @@ pub trait Transport {
     }
     /// Sets the volume, clamped to 0.0 ..= 1.0; ignored without a volume
     /// control.
-    fn set_volume(&mut self, _volume: f32) {}
+    fn set_volume(&self, _volume: f32) {}
     /// Playback speed as a factor of real time: 1.0 is normal, 0.5 half,
     /// 2.0 double.
     fn speed(&self) -> f32 {
@@ -246,15 +362,15 @@ pub trait Transport {
     }
     /// Sets the playback speed; ignored by transports that cannot change
     /// it.
-    fn set_speed(&mut self, _speed: f32) {}
+    fn set_speed(&self, _speed: f32) {}
     /// Pauses and advances by one video frame; nothing for audio.
-    fn step(&mut self) {}
+    fn step(&self) {}
     /// Whether playback starts over at the end instead of stopping.
     fn looping(&self) -> bool {
         false
     }
     /// Turns looping on or off.
-    fn set_looping(&mut self, _on: bool) {}
+    fn set_looping(&self, _on: bool) {}
 }
 
 /// A glyph the pane draws for a section badge or a control. The pane maps
@@ -318,7 +434,7 @@ pub struct InfoSection {
 pub struct ControlId(pub &'static str);
 
 /// What a control was set to.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone)]
 pub enum ControlValue {
     /// A toggle's new state.
     Bool(bool),
@@ -331,6 +447,18 @@ pub enum ControlValue {
         x: f32,
         /// Downwards.
         y: f32,
+    },
+    /// A part was picked from a [`PreviewControl::Choice`]. The only value
+    /// that may take long to set: the pane sets it on a worker thread, so
+    /// the document reads the part right there.
+    Choice {
+        /// The position of the part among the control's `names`.
+        index: usize,
+        /// Cancelled when the part is not wanted any more: another one was
+        /// picked, or another file selected. The document then stops
+        /// reading, answers [`Error::Cancelled`] and stays on the part it
+        /// had.
+        cancel: CancelToken,
     },
 }
 
@@ -348,8 +476,10 @@ pub enum Gesture {
 }
 
 /// A toolbar control a previewer adds to the pane's standard ones. Icons
-/// only; the label is the tooltip.
+/// only, but for [`Choice`](Self::Choice); the label is the tooltip. There
+/// may be more kinds one day: a pane leaves out a control it does not know.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PreviewControl {
     /// On or off, drawn highlighted when on.
     Toggle {
@@ -385,6 +515,23 @@ pub enum PreviewControl {
         gesture: Gesture,
         /// What the gesture does, for a hint: `"Orbit"`.
         label: &'static str,
+    },
+    /// One of a list: the document's part that is shown, a workbook's
+    /// sheet, a database's table or a book's chapter. Drawn as a button
+    /// with the name of the current part, which opens the list. Picking one
+    /// calls [`PreviewDoc::set_control`] with [`ControlValue::Choice`];
+    /// after it the pane asks for everything the document says of itself
+    /// again and shows the new part from its top.
+    Choice {
+        /// The control's id, passed back to [`PreviewDoc::set_control`].
+        id: ControlId,
+        /// What is picked, as the tooltip and the accessible name:
+        /// *Sheet*.
+        label: Text,
+        /// The names of the parts, in the document's order.
+        names: Arc<[String]>,
+        /// The position of the part shown.
+        current: usize,
     },
 }
 
@@ -436,10 +583,10 @@ pub struct MissingLibrary {
     /// to download it from.
     pub install: String,
     /// The setting that holds its path: the extension and the key the
-    /// extension declared ([`SettingKind::Text`](crate::SettingKind::Text)).
+    /// extension declared ([`FieldKind::Text`](crate::FieldKind::Text)).
     pub setting: (ExtId, &'static str),
     /// What *Browse…* looks for: the library file's type.
-    pub filters: Vec<platform::DialogFilter>,
+    pub filters: Vec<crate::DialogFilter>,
     /// Where the previewer looked, for the curious.
     pub detail: String,
 }
@@ -501,6 +648,101 @@ pub trait Grid: Send + Sync {
 pub struct Document {
     /// The blocks, top to bottom.
     pub blocks: Vec<Block>,
+}
+
+impl Document {
+    /// The document as plain text: a blank line between blocks, a mark
+    /// before the items of a list, the cells of a table separated by tabs,
+    /// the alt text of a picture and the text of a link.
+    #[must_use]
+    pub fn text(&self) -> String {
+        let mut text = String::new();
+        write_blocks(&self.blocks, "", &mut text);
+        text
+    }
+}
+
+/// Writes blocks one below the other, each line but the first after
+/// `indent`.
+fn write_blocks(blocks: &[Block], indent: &str, text: &mut String) {
+    let mut first = true;
+    for block in blocks {
+        let start = text.len();
+        if !first {
+            text.push('\n');
+            // The items of a list inside an item follow its text at once.
+            if indent.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(indent);
+        }
+        let content = text.len();
+        write_block(block, indent, text);
+        if text.len() == content {
+            // A picture without alt text, a rule: no line of their own.
+            text.truncate(start);
+        } else {
+            first = false;
+        }
+    }
+}
+
+fn write_block(block: &Block, indent: &str, text: &mut String) {
+    match block {
+        Block::Heading { text: inlines, .. } | Block::Paragraph(inlines) => {
+            write_inlines(inlines, &format!("\n{indent}"), text);
+        }
+        Block::List {
+            ordered,
+            start,
+            items,
+        } => {
+            for (index, item) in (0u64..).zip(items) {
+                if index > 0 {
+                    text.push('\n');
+                    text.push_str(indent);
+                }
+                if *ordered {
+                    let _ = write!(text, "{}. ", start.saturating_add(index));
+                } else {
+                    text.push_str("• ");
+                }
+                write_blocks(item, &format!("{indent}  "), text);
+            }
+        }
+        Block::Code { text: code, .. } => {
+            text.push_str(&code.replace('\n', &format!("\n{indent}")));
+        }
+        Block::Quote(blocks) => write_blocks(blocks, indent, text),
+        Block::Table { header, rows } => {
+            let header = Some(header).filter(|row| !row.is_empty());
+            for (index, row) in header.into_iter().chain(rows).enumerate() {
+                if index > 0 {
+                    text.push('\n');
+                    text.push_str(indent);
+                }
+                for (column, cell) in row.iter().enumerate() {
+                    if column > 0 {
+                        text.push('\t');
+                    }
+                    write_inlines(cell, " ", text);
+                }
+            }
+        }
+        Block::Image(image) => text.push_str(&image.alt),
+        Block::Rule => {}
+    }
+}
+
+/// Writes inlines, a line break as `line`.
+fn write_inlines(inlines: &[Inline], line: &str, text: &mut String) {
+    for inline in inlines {
+        match inline {
+            Inline::Text { text: run, .. } | Inline::Link { text: run, .. } => text.push_str(run),
+            Inline::Image(image) => text.push_str(&image.alt),
+            Inline::Break => text.push_str(line),
+        }
+    }
 }
 
 /// One block of a [`Document`].
@@ -593,7 +835,7 @@ pub struct Image {
     /// The source as written: a relative path or a URL.
     pub source: String,
     /// The encoded image (PNG, JPEG, …) for the UI to decode, when read.
-    pub data: Option<Arc<[u8]>>,
+    pub data: Option<Buffer>,
 }
 
 /// An opened document the preview pane shows.
@@ -609,6 +851,18 @@ pub trait PreviewDoc: Send {
     ///
     /// Fails when the page does not exist or cannot be decoded.
     fn render(&mut self, page: usize, req: RenderRequest) -> Result<Frame, Error>;
+
+    /// The picture for the Icons view, in a square of the requested size:
+    /// the first page unless the previewer has a better one for so small a
+    /// space.
+    ///
+    /// # Errors
+    ///
+    /// Fails like [`render`](Self::render); the entry keeps the icon of its
+    /// type.
+    fn thumbnail(&mut self, req: RenderRequest) -> Result<Frame, Error> {
+        self.render(0, req)
+    }
 
     /// Text for find, when the document has any.
     fn text_layer(&self) -> Option<&TextLayer>;
@@ -634,16 +888,27 @@ pub trait PreviewDoc: Send {
     /// kind of document.
     fn controls(&self) -> Vec<PreviewControl>;
 
-    /// A toolbar control was used; the next `render` reflects it.
+    /// A toolbar control was used; the next `render` reflects it, and
+    /// `content` does at once. Answers without waiting, except for a
+    /// [`ControlValue::Choice`], which is set on a worker thread and may
+    /// read what it needs.
     ///
     /// # Errors
     ///
     /// `Error::Unsupported` for an id this document has no control for, or
-    /// a value of the wrong kind.
+    /// a value of the wrong kind; for a [`ControlValue::Choice`] also
+    /// `Error::Cancelled`, and what reading the part failed with. The
+    /// document then stays on the part it had.
     fn set_control(&mut self, id: ControlId, value: ControlValue) -> Result<(), Error>;
 
-    /// Playback control; media only.
-    fn transport(&mut self) -> Option<&mut dyn Transport>;
+    /// Playback control; media only. The pane keeps it while the document
+    /// is away drawing a frame and asks again after each frame, so a
+    /// document whose playback broke gives none from then on, and one that
+    /// goes on gives the same object each time. Dropping the
+    /// document ends the playback, whoever still holds this.
+    fn transport(&self) -> Option<Arc<dyn Transport>> {
+        None
+    }
 }
 
 /// How much of a file a previewer reads, which decides how a file on a
@@ -743,49 +1008,116 @@ where
     T: Send + 'static,
     F: FnOnce() -> Result<T, Error> + Send + 'static,
 {
-    runtime::handle()
-        .spawn_blocking(work)
+    runtime::blocking(work)
         .await
-        .map_err(|join| Error::Io(std::io::Error::other(join)))?
+        .map_err(|lost| Error::Io(std::io::Error::other(lost)))?
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Mutex, PoisonError};
+
     use super::*;
 
     /// A transport with the six required methods only.
+    #[derive(Default)]
     struct Bare {
-        playing: bool,
-        at: Duration,
+        playing: AtomicBool,
+        at: Mutex<Duration>,
     }
 
     impl Transport for Bare {
-        fn play(&mut self) {
-            self.playing = true;
+        fn play(&self) {
+            self.playing.store(true, Ordering::Relaxed);
         }
-        fn pause(&mut self) {
-            self.playing = false;
+        fn pause(&self) {
+            self.playing.store(false, Ordering::Relaxed);
         }
-        fn seek(&mut self, to: Duration) {
-            self.at = to;
+        fn seek(&self, to: Duration) {
+            *self.at.lock().unwrap_or_else(PoisonError::into_inner) = to;
         }
         fn position(&self) -> Duration {
-            self.at
+            *self.at.lock().unwrap_or_else(PoisonError::into_inner)
         }
         fn duration(&self) -> Option<Duration> {
             None
         }
         fn playing(&self) -> bool {
-            self.playing
+            self.playing.load(Ordering::Relaxed)
         }
     }
 
     #[test]
-    fn the_optional_transport_methods_default_to_doing_nothing() {
-        let mut t = Bare {
-            playing: false,
-            at: Duration::ZERO,
+    fn a_document_has_its_text() {
+        let run = |text: &str| Inline::Text {
+            text: text.to_owned(),
+            style: Style::empty(),
         };
+        let line = |text: &str| Block::Paragraph(vec![run(text)]);
+        let picture = |alt: &str| Image {
+            alt: alt.to_owned(),
+            source: "a.png".to_owned(),
+            data: None,
+        };
+        let list = |ordered, start, items| Block::List {
+            ordered,
+            start,
+            items,
+        };
+        let document = Document {
+            blocks: vec![
+                Block::Heading {
+                    level: 1,
+                    text: vec![run("Title")],
+                },
+                Block::Rule,
+                Block::Image(picture("")),
+                Block::Paragraph(vec![
+                    run("a "),
+                    Inline::Link {
+                        text: "link".to_owned(),
+                        href: "https://example.org".to_owned(),
+                    },
+                    Inline::Break,
+                    run("b "),
+                    Inline::Image(picture("sign")),
+                ]),
+                list(
+                    true,
+                    4,
+                    vec![
+                        vec![
+                            line("four"),
+                            list(false, 1, vec![vec![line("x")], vec![line("y")]]),
+                        ],
+                        vec![line("five"), line("more")],
+                    ],
+                ),
+                Block::Table {
+                    header: vec![vec![run("A")], vec![run("B")]],
+                    rows: vec![vec![
+                        vec![run("1")],
+                        vec![run("2"), Inline::Break, run("3")],
+                    ]],
+                },
+                Block::Quote(vec![line("q"), line("r")]),
+                Block::Code {
+                    language: None,
+                    text: "x\n  y".to_owned(),
+                },
+            ],
+        };
+        assert_eq!(
+            document.text(),
+            "Title\n\na link\nb sign\n\n4. four\n  • x\n  • y\n5. five\n  more\n\nA\tB\n1\t2 3\n\nq\n\nr\n\nx\n  y"
+        );
+        assert_eq!(Document::default().text(), "");
+    }
+
+    #[test]
+    fn the_optional_transport_methods_default_to_doing_nothing() {
+        let t = Bare::default();
         assert!((t.volume() - 1.0).abs() < f32::EPSILON);
         t.set_volume(0.2);
         assert!((t.volume() - 1.0).abs() < f32::EPSILON, "no volume control");
@@ -864,9 +1196,6 @@ mod tests {
         }
         fn set_control(&mut self, _id: ControlId, _value: ControlValue) -> Result<(), Error> {
             Err(Error::Unsupported("none"))
-        }
-        fn transport(&mut self) -> Option<&mut dyn Transport> {
-            None
         }
     }
 

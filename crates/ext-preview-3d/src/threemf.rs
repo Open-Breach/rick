@@ -6,6 +6,8 @@
 use std::collections::HashMap;
 use std::io::{Cursor, Read as _};
 
+use ext::t;
+
 use crate::math::Vec3;
 use crate::mesh::{self, Mesh};
 
@@ -61,6 +63,19 @@ impl Unit {
         }
     }
 
+    /// The name in the user's language.
+    #[must_use]
+    pub fn label(self) -> String {
+        match self {
+            Self::Micron => t!("preview-3d-micron"),
+            Self::Millimeter => t!("preview-3d-millimeter"),
+            Self::Centimeter => t!("preview-3d-centimeter"),
+            Self::Inch => t!("preview-3d-inch"),
+            Self::Foot => t!("preview-3d-foot"),
+            Self::Meter => t!("preview-3d-meter"),
+        }
+    }
+
     /// The name as the format spells it.
     #[must_use]
     pub fn name(self) -> &'static str {
@@ -72,6 +87,24 @@ impl Unit {
             Self::Foot => "foot",
             Self::Meter => "meter",
         }
+    }
+}
+
+/// The `metadata` name `name` in the user's language, for the names the
+/// format defines; any other is the file's own.
+#[must_use]
+pub fn metadata_label(name: &str) -> String {
+    match name {
+        "Title" => t!("preview-3d-3mf-title"),
+        "Designer" => t!("preview-3d-3mf-designer"),
+        "Description" => t!("preview-3d-3mf-description"),
+        "Copyright" => t!("preview-3d-3mf-copyright"),
+        "LicenseTerms" => t!("preview-3d-3mf-license-terms"),
+        "Rating" => t!("preview-3d-3mf-rating"),
+        "CreationDate" => t!("preview-3d-3mf-creation-date"),
+        "ModificationDate" => t!("preview-3d-3mf-modification-date"),
+        "Application" => t!("preview-3d-3mf-application"),
+        _ => name.to_owned(),
     }
 }
 
@@ -92,25 +125,25 @@ pub struct ThreeMf {
 #[derive(Debug, thiserror::Error)]
 pub enum ThreeMfError {
     /// Not a zip.
-    #[error("not a zip archive: {0}")]
+    #[error("{}", t!("preview-3d-3mf-no-zip", error = .0.to_string()))]
     Zip(#[from] zip::result::ZipError),
     /// No model part.
-    #[error("no 3D model part in the package")]
+    #[error("{}", t!("preview-3d-3mf-no-model"))]
     NoModel,
     /// The model part is too large.
-    #[error("the model part is larger than {MAX_MODEL_BYTES} bytes")]
+    #[error("{}", t!("preview-3d-3mf-too-large", bytes = MAX_MODEL_BYTES.to_string()))]
     TooLarge,
     /// The model part could not be read.
-    #[error("reading the model part: {0}")]
+    #[error("{}", t!("preview-3d-3mf-unread", error = .0.to_string()))]
     Io(#[from] std::io::Error),
     /// The model part is not UTF-8.
-    #[error("the model part is not UTF-8")]
+    #[error("{}", t!("preview-3d-3mf-encoding"))]
     Encoding,
     /// The model part is not well-formed XML.
-    #[error("the model part is not well-formed XML: {0}")]
+    #[error("{}", t!("preview-3d-3mf-xml", error = .0.to_string()))]
     Xml(#[from] roxmltree::Error),
     /// The model part has no `model` element.
-    #[error("the model part has no model element")]
+    #[error("{}", t!("preview-3d-3mf-no-element"))]
     NotAModel,
 }
 

@@ -12,13 +12,14 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 
-use ext::platform::ImageFormat;
-use ext::platform::sevenzip::{Archive, SevenZip, SevenZipError, Stream, prop};
+use ext::t;
+use sys::ImageFormat;
+use sys::sevenzip::{Archive, SevenZip, SevenZipError, Stream, prop};
 use types::{EntryKind, Error, VPath};
 
 use crate::index::{Item, normalize};
-use crate::library::Resolver;
-use crate::{ID, ext_error_text};
+use crate::library::{Resolver, register_texts};
+use crate::{ext_error, ext_error_text};
 
 /// The handler of each container; a raw image has none.
 fn container_handler(format: ImageFormat) -> Option<&'static str> {
@@ -71,9 +72,30 @@ pub struct Facts {
 
 /// A library error as the kernel's.
 fn library_error(error: SevenZipError) -> Error {
-    Error::Extension {
-        ext: ID,
-        source: Box::new(error),
+    match error {
+        SevenZipError::Extract(result) => ext_error_text(t!(
+            "vfs-archive-extract-failed",
+            reason = extract_result(result)
+        )),
+        SevenZipError::Io(error) => ext_error(error),
+        other => ext_error(other),
+    }
+}
+
+/// The library's word for how an extraction ended, in the language in use.
+fn extract_result(result: &str) -> String {
+    match result {
+        "unsupported method" => t!("vfs-archive-result-method"),
+        "data error" => t!("vfs-archive-result-data"),
+        "CRC error" => t!("vfs-archive-result-crc"),
+        "data unavailable" => t!("vfs-archive-result-unavailable"),
+        "unexpected end of data" => t!("vfs-archive-result-end"),
+        "data after the end" => t!("vfs-archive-result-after-end"),
+        "not an archive" => t!("vfs-archive-not-an-archive"),
+        "headers error" => t!("vfs-archive-result-headers"),
+        "wrong password" => t!("vfs-archive-result-password"),
+        "unknown error" => t!("vfs-archive-result-unknown"),
+        other => other.to_owned(),
     }
 }
 
@@ -242,13 +264,15 @@ pub fn visit(
     format: ImageFormat,
     visit: &mut dyn FnMut(Found<'_>) -> Result<bool, Error>,
 ) -> Result<Facts, Error> {
+    register_texts();
     let library = resolver.library()?;
     let mut facts = Facts::default();
     if let Some(handler) = container_handler(format) {
         let container = library.format(handler).ok_or_else(|| {
-            ext_error_text(format!(
-                "the 7-Zip library at {} has no {handler} handler",
-                library.path().display()
+            ext_error_text(t!(
+                "vfs-archive-no-handler",
+                path = library.path().display().to_string(),
+                handler = handler
             ))
         })?;
         let archive = library.open_file(path, container).map_err(library_error)?;
@@ -256,9 +280,7 @@ pub fn visit(
     } else {
         let stream = Stream::file(path).map_err(library_error)?;
         if open_inside(&library, &stream, ON_A_DISK, b"", 0, &mut facts, visit)?.is_none() {
-            return Err(ext_error_text(
-                "no partition table or file system the 7-Zip library knows".to_owned(),
-            ));
+            return Err(ext_error_text(t!("vfs-archive-no-file-system")));
         }
     }
     Ok(facts)
@@ -304,4 +326,30 @@ pub fn copy_out(
         Ok(true)
     })?;
     outcome.unwrap_or(Err(Error::NotFound))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn how_an_extraction_ended_has_a_message_and_keeps_its_english() {
+        register_texts();
+        for result in [
+            "unsupported method",
+            "data error",
+            "CRC error",
+            "data unavailable",
+            "unexpected end of data",
+            "data after the end",
+            "not an archive",
+            "headers error",
+            "wrong password",
+            "unknown error",
+        ] {
+            let error = SevenZipError::Extract(result);
+            let words = error.to_string();
+            assert_eq!(ext::said(&library_error(error)), words);
+        }
+    }
 }

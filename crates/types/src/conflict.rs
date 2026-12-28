@@ -4,6 +4,9 @@
 //! hold for every remaining conflict of that job. These values cross from
 //! the operations to the application, the model and the UI, which is why
 //! they live here.
+//!
+//! A job asks through the same dialogue, one question at a time, what is to
+//! become of an item that [failed](Failure).
 
 use std::fmt;
 use std::time::SystemTime;
@@ -52,7 +55,63 @@ pub struct ConflictDetails {
     pub remaining: u64,
 }
 
-/// An existing name a job would land on.
+/// What a job was doing with an item that failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailedStep {
+    /// Copying it.
+    Copy,
+    /// Moving it.
+    Move,
+    /// Deleting it for good.
+    Delete,
+}
+
+/// Why a job asks about an item that no name is in the way of: it failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    /// What was being done.
+    pub step: FailedStep,
+    /// The reason, as the user reads it.
+    pub reason: String,
+}
+
+/// What is to become of an item that failed. The dialogue sends it as the
+/// [`ConflictAnswer`] it converts into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailedAnswer {
+    /// Try the item again.
+    Retry,
+    /// Leave it out.
+    Skip,
+    /// Leave it out, and every other item of the job that fails.
+    SkipAll,
+    /// End the job with `Error::Cancelled`.
+    Cancel,
+}
+
+impl From<FailedAnswer> for ConflictAnswer {
+    fn from(answer: FailedAnswer) -> Self {
+        match answer {
+            FailedAnswer::Retry => Self::once(Resolution::Overwrite),
+            FailedAnswer::Skip => Self::once(Resolution::Skip),
+            FailedAnswer::SkipAll => Self::for_all(Resolution::Skip),
+            FailedAnswer::Cancel => Self::once(Resolution::Cancel),
+        }
+    }
+}
+
+impl From<ConflictAnswer> for FailedAnswer {
+    fn from(answer: ConflictAnswer) -> Self {
+        match answer.resolution {
+            Resolution::Overwrite | Resolution::Rename(_) => Self::Retry,
+            Resolution::Skip if answer.apply_to_all => Self::SkipAll,
+            Resolution::Skip => Self::Skip,
+            Resolution::Cancel => Self::Cancel,
+        }
+    }
+}
+
+/// An existing name a job would land on, or an item that failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Conflict {
     /// This conflict.
@@ -77,6 +136,10 @@ pub struct Conflict {
     /// How many conflicts of the job are still to come after this one;
     /// how many items, where the job did not count its conflicts.
     pub remaining: u64,
+    /// Set when no name is in the way but `source` failed: the question is
+    /// then what is to become of it, and the answer a [`FailedAnswer`].
+    /// `target` is the same item, and the two sides say nothing.
+    pub failure: Option<Failure>,
 }
 
 impl Conflict {
@@ -164,5 +227,17 @@ mod tests {
         assert!(!ConflictAnswer::once(Resolution::Skip).apply_to_all);
         assert!(ConflictAnswer::for_all(Resolution::Overwrite).apply_to_all);
         assert_eq!(ConflictId(3).to_string(), "conflict 3");
+    }
+
+    #[test]
+    fn an_answer_about_a_failed_item_arrives_as_it_was_sent() {
+        for answer in [
+            FailedAnswer::Retry,
+            FailedAnswer::Skip,
+            FailedAnswer::SkipAll,
+            FailedAnswer::Cancel,
+        ] {
+            assert_eq!(FailedAnswer::from(ConflictAnswer::from(answer)), answer);
+        }
     }
 }

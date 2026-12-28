@@ -36,8 +36,8 @@
 //! `plugins/installer/` and as an `rlib` for the binary's opt-in
 //! `installer` feature and the tests.
 
-// `deny`, not `forbid`: the entry point's `#[export_name]` carries its own
-// allowance (QUESTIONS.md 82).
+// `deny`, not `forbid`: the entry point's `#[unsafe(no_mangle)]` carries its
+// own allowance (QUESTIONS.md 82).
 #![deny(unsafe_code)]
 
 pub mod actions;
@@ -112,6 +112,7 @@ pub fn supported() -> bool {
 pub struct InstallerExtension {
     manifest: Manifest,
     /// The libraries a test puts in the place of the machine's.
+    #[cfg(any(test, feature = "fixtures"))]
     libraries: Option<install::Libraries>,
 }
 
@@ -130,6 +131,7 @@ impl InstallerExtension {
                 id: ID,
                 name: "Installer",
                 description: "Installs a tar or zip archive or an AppImage as an application under ~/.local/opt, with its desktop entry, icon and commands, and updates, reverts, repairs and uninstalls it; runs an AppImage as it is. Linux only.",
+                icon: "DOWNLOAD_SIMPLE",
                 version: Version::parse(env!("CARGO_PKG_VERSION"))
                     .unwrap_or_else(|_| Version::new(0, 0, 0)),
                 api_version: API_VERSION,
@@ -138,9 +140,11 @@ impl InstallerExtension {
                 platforms: Platforms::ALL,
                 previews: &[],
                 markers: &[],
+                permissions: &[ext::permission::FILESYSTEM, ext::permission::PROGRAMS],
                 connections: &[],
                 commands: actions::COMMANDS,
             },
+            #[cfg(any(test, feature = "fixtures"))]
             libraries: None,
         }
     }
@@ -168,13 +172,13 @@ impl Extension for InstallerExtension {
             ("en", include_str!("../locales/en.ftl")),
             ("de", include_str!("../locales/de.ftl")),
         ]);
-        let platform = reg
-            .platform()
+        let host = reg
+            .host()
             .ok_or(Error::Unsupported(
-                "the installer needs the platform services the host lends",
+                "the installer needs the services the host lends",
             ))?
             .clone();
-        let provider = Arc::new(AppsProvider::new(platform));
+        let provider = Arc::new(AppsProvider::new(host)?);
         reg.view(VIEW, Arc::clone(&provider) as Arc<dyn Provider>);
         reg.decorator(Arc::new(AppsDecorator::new(Arc::clone(&provider))) as Arc<dyn Decorator>);
         #[cfg(any(test, feature = "fixtures"))]
@@ -194,7 +198,11 @@ impl Extension for InstallerExtension {
     }
 }
 
-ext::plugin!(|| Arc::new(InstallerExtension::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(
+    || Arc::new(InstallerExtension::new()) as Arc<dyn Extension>,
+    protocol_min = 2
+);
 
 #[cfg(test)]
 mod tests;

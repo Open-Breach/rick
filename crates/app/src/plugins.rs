@@ -22,7 +22,8 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
-use ext::Points;
+use ext::i18n::label;
+use ext::{Points, t};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
@@ -36,28 +37,31 @@ pub const PLUGINS_DIR: &str = "plugins";
 pub const PACKAGE_EXTENSION: &str = "rkp";
 
 /// What the file dialogue of *Install from file…* looks for.
-pub const PACKAGE_FILTER: platform::DialogFilter = platform::DialogFilter {
-    name: "Rick plugin package",
-    extensions: &[PACKAGE_EXTENSION],
-};
+#[must_use]
+pub fn package_filter() -> platform::DialogFilter {
+    platform::DialogFilter {
+        name: label(t!("plugins-package-filter")),
+        extensions: &[PACKAGE_EXTENSION],
+    }
+}
 
 /// The manifest file in a plugin's folder.
-const MANIFEST_FILE: &str = "plugin.toml";
+pub(crate) const MANIFEST_FILE: &str = "plugin.toml";
 
 /// Why a package was not installed or a plugin not removed.
 #[derive(Debug, thiserror::Error)]
 pub enum PluginError {
     /// The package could not be read as a zip archive.
-    #[error("{0} is not a plugin package: {1}")]
+    #[error("{}", t!("plugins-not-a-package", path = .0.display().to_string(), error = .1.as_str()))]
     Package(PathBuf, String),
     /// Neither the archive nor the file's name gives the folder a name.
-    #[error("{0} names no plugin folder")]
+    #[error("{}", t!("plugins-no-folder-name", path = .0.display().to_string()))]
     Unnamed(PathBuf),
     /// The folder is not one of the per-user plugins folder.
-    #[error("{0} is not in the plugins folder")]
+    #[error("{}", t!("plugins-not-in-the-folder", path = .0.display().to_string()))]
     Outside(PathBuf),
     /// Reading or writing failed.
-    #[error("{0}: {1}")]
+    #[error("{}: {}", .0.display(), ext::said_io(.1))]
     Io(PathBuf, #[source] io::Error),
 }
 
@@ -122,15 +126,6 @@ pub(crate) fn failure(text: impl Into<String>) -> types::Error {
     types::Error::Io(io::Error::other(text.into()))
 }
 
-/// What the error of an install job says: the words [`failure`] was
-/// given, without the kind of error before them.
-pub(crate) fn said(error: &types::Error) -> String {
-    match error {
-        types::Error::Io(inner) => inner.to_string(),
-        other => other.to_string(),
-    }
-}
-
 /// Unpacks `package` into `plugins` as [`install`] does, notes in the
 /// record that it came from `origin` — with the package's SHA-256, the
 /// version its manifest gives and, for a download, the `url` — and
@@ -150,10 +145,15 @@ pub fn unpack(
     let sha256 = sha256_of(package)?;
     let folder = install(package, plugins)?;
     let plugin = describe(&folder);
+    let folder_sha256 = crate::trust::folder_sha256(&folder).unwrap_or_else(|error| {
+        tracing::warn!(%error, "the plugin's folder is not hashed");
+        String::new()
+    });
     let entry = Installed {
         source: origin,
         version: plugin.version.clone(),
         sha256,
+        folder_sha256,
         url,
     };
     let record = Record::note(plugins, &folder, entry).unwrap_or_else(|error| {
@@ -193,6 +193,12 @@ pub struct Installed {
     /// The SHA-256 of the package it was unpacked from, in hexadecimal.
     #[serde(default)]
     pub sha256: String,
+    /// The SHA-256 of the folder as it was unpacked
+    /// ([`crate::trust::folder_sha256`]): a plugin of the registry whose
+    /// folder still has it is loaded without a question. Empty where Rick
+    /// 0.6 wrote the entry.
+    #[serde(default)]
+    pub folder_sha256: String,
     /// The address the package was downloaded from, for [`Origin::Url`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
@@ -515,14 +521,16 @@ pub fn remove(dir: &Path, plugins: &Path) -> Result<(), PluginError> {
 /// What the row of a plugin folder needs from its `plugin.toml`; every
 /// key may be missing, since nothing was checked.
 #[derive(Debug, Default, Deserialize)]
-struct Described {
+pub(crate) struct Described {
     id: Option<String>,
     #[serde(default)]
-    name: String,
+    pub(crate) name: String,
     #[serde(default)]
     description: String,
     #[serde(default)]
-    version: String,
+    icon: String,
+    #[serde(default)]
+    pub(crate) version: String,
     #[serde(default)]
     points: Vec<String>,
     #[serde(default)]
@@ -531,6 +539,47 @@ struct Described {
     markers: Vec<String>,
     #[serde(default)]
     connections: Vec<DescribedConnection>,
+    #[serde(default)]
+    contributions: Vec<DescribedContribution>,
+    #[serde(default)]
+    pub(crate) permissions: Vec<String>,
+    #[serde(default)]
+    library: BTreeMap<String, String>,
+}
+
+impl Described {
+    /// The plugin's id: the folder's name where the manifest gives none.
+    pub(crate) fn id_in(&self, dir: &Path) -> String {
+        self.id.clone().unwrap_or_else(|| {
+            dir.file_name()
+                .map_or_default(|name| name.to_string_lossy().into_owned())
+        })
+    }
+
+    /// The file name of its library on this system.
+    pub(crate) fn library(&self) -> Option<&str> {
+        self.library
+            .get(std::env::consts::OS)
+            .map(String::as_str)
+            .filter(|name| Path::new(name).file_name() == Some(name.as_ref()))
+    }
+}
+
+/// What the `plugin.toml` of the plugin folder `dir` says; nothing when
+/// there is none that can be read.
+pub(crate) fn described(dir: &Path) -> Described {
+    fs::read_to_string(dir.join(MANIFEST_FILE))
+        .ok()
+        .and_then(|text| toml::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+/// A `[[contributions]]` table of a `plugin.toml`, as far as a row needs
+/// it.
+#[derive(Debug, Default, Deserialize)]
+struct DescribedContribution {
+    #[serde(default)]
+    kind: String,
 }
 
 /// A `[[connections]]` table of a `plugin.toml`, as far as a row needs
@@ -548,17 +597,19 @@ struct DescribedConnection {
 /// none that can be read. The next start decides whether it loads.
 #[must_use]
 pub fn describe(dir: &Path) -> Plugin {
-    let folder = dir
-        .file_name()
-        .map_or_default(|name| name.to_string_lossy().into_owned());
-    let said: Described = fs::read_to_string(dir.join(MANIFEST_FILE))
-        .ok()
-        .and_then(|text| toml::from_str(&text).ok())
-        .unwrap_or_default();
+    let said = described(dir);
+    let id = said.id_in(dir);
+    let mut unknown_kinds: Vec<String> = Vec::new();
+    for DescribedContribution { kind } in said.contributions {
+        if !ext::CONTRIBUTION_KINDS.contains(&kind.as_str()) && !unknown_kinds.contains(&kind) {
+            unknown_kinds.push(kind);
+        }
+    }
     Plugin {
-        id: said.id.unwrap_or(folder),
+        id,
         name: said.name,
         description: said.description,
+        icon: said.icon,
         version: said.version,
         points: said
             .points
@@ -577,6 +628,8 @@ pub fn describe(dir: &Path) -> Plugin {
                 })
             })
             .collect(),
+        unknown_kinds,
+        permissions: said.permissions,
         status: PluginStatus::Installed,
         path: dir.to_owned(),
         built_in: false,
@@ -612,7 +665,9 @@ mod tests {
 
     const MANIFEST: &str = "id = \"hello\"\nname = \"Hello\"\ndescription = \"Says hello.\"\n\
                             version = \"1.2.0\"\npoints = [\"action\", \"previewer\"]\n\
-                            previews = [\"hi\"]\n";
+                            previews = [\"hi\"]\n\
+                            [[contributions]]\nkind = \"action\"\nid = \"hello.say\"\nshortcut = [\"F5\"]\n\
+                            [[contributions]]\nkind = \"widget\"\nedge = \"left\"\n";
 
     #[test]
     fn a_package_of_a_folder_is_unpacked_under_the_folder_s_name() {
@@ -641,6 +696,7 @@ mod tests {
         assert_eq!(row.description, "Says hello.");
         assert_eq!(row.points, Points::ACTION | Points::PREVIEWER);
         assert_eq!(row.previews, ["hi"]);
+        assert_eq!(row.unknown_kinds, ["widget"]);
         assert_eq!(row.status, PluginStatus::Installed);
         assert!(!row.built_in && !row.removed);
         assert_eq!(fs::read_dir(&plugins).map(Iterator::count).ok(), Some(1));

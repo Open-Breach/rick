@@ -206,6 +206,16 @@ impl Source {
     }
 }
 
+/// The entries of `tab` a drag of `items` carries, in the order of `items`,
+/// each looked up by its id: a whole folder can be selected.
+#[must_use]
+pub fn dragged(tab: &Tab, items: &[EntryId]) -> Vec<Entry> {
+    items
+        .iter()
+        .filter_map(|id| tab.entry(*id).cloned())
+        .collect()
+}
+
 /// The device half of a local entry id; `None` for other providers.
 #[must_use]
 pub fn device_of(id: EntryId) -> Option<u64> {
@@ -357,6 +367,16 @@ impl Dnd {
             external: d.source.is_external(),
             sprung: d.sprung.iter().copied().collect(),
         })
+    }
+
+    /// Where the cursor of the drag is: for an external one where the
+    /// platform says, if it does.
+    pub(crate) fn position(&self, ctx: &egui::Context) -> Option<Pos2> {
+        if self.drag.as_ref()?.source.is_external() {
+            self.external_pos
+        } else {
+            ctx.input(|i| i.pointer.latest_pos())
+        }
     }
 
     /// Whether the move/copy/cancel prompt is up.
@@ -789,10 +809,16 @@ impl Dnd {
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        if ui.button(format!("{} Move", icons::FORWARD)).clicked() {
+                        if ui
+                            .button(format!("{} {}", icons::FORWARD, t!("dnd-move")))
+                            .clicked()
+                        {
                             choice = Some(Some(TransferMode::Move));
                         }
-                        if ui.button(format!("{} Copy", icons::PLUS)).clicked() {
+                        if ui
+                            .button(format!("{} {}", icons::PLUS, t!("action-copy")))
+                            .clicked()
+                        {
                             choice = Some(Some(TransferMode::Copy));
                         }
                         if ui.button(t!("cancel")).clicked() {
@@ -978,12 +1004,16 @@ pub fn into_pane(tab: &Tab, folder: Target) -> Target {
 fn resolve(source: &Source, target: &Target) -> Target {
     match target {
         Target::Folder { to, .. } => {
-            let locations = source.locations();
+            // Most targets are settled by the first item, so the items are
+            // looked at one by one and not gathered first.
+            let stays = |item: &Location| app::transfer_is_noop(item, to);
             if to.provider == vfs_rick::PROVIDER_ID
-                || locations.is_empty()
-                || locations
-                    .iter()
-                    .all(|source| app::transfer_is_noop(source, to))
+                || match source {
+                    Source::Internal { items, .. } => items
+                        .iter()
+                        .all(|e| stays(&Location::new(e.id.provider, e.path.clone()))),
+                    Source::External { .. } => source.locations().iter().all(stays),
+                }
             {
                 Target::NoOp
             } else {
@@ -1270,6 +1300,36 @@ mod tests {
                 spring: None
             }
         );
+    }
+
+    /// Starting a drag of everything in a large folder takes one look per
+    /// entry. Searching the whole selection for every row took 20 seconds
+    /// here.
+    #[test]
+    fn a_drag_of_a_large_selection_starts_at_once() {
+        const COUNT: u64 = 100_000;
+        let mut model = model::Model::new(
+            model::Settings::default(),
+            Location::new(vfs_local::PROVIDER_ID, "/a"),
+        );
+        let entries = (0..COUNT)
+            .map(|i| entry(u128::from(i), &format!("/a/{i}"), EntryKind::File))
+            .collect();
+        let pane = model.focused;
+        model.listing_batch(pane, entries);
+        let ids = model
+            .select(pane, model::SelectionChange::All)
+            .unwrap_or_default();
+        let (_, tab) = model.active_tab(pane).unwrap_or_else(|| panic!("no tab"));
+        let started = std::time::Instant::now();
+        let items = dragged(tab, &ids);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(items.len(), ids.len());
+        assert!(items.iter().zip(&ids).all(|(item, id)| item.id == *id));
     }
 
     #[test]

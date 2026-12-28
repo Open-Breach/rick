@@ -13,10 +13,10 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use ext::Text;
+use ext::i18n::number;
 use ext::{
     Content, ControlId, ControlValue, Frame, Grid, Icon, InfoSection, PreviewControl, PreviewDoc,
-    Previewer, Provider, Reads, RenderRequest, TextBlock, TextLayer, Transport, async_trait,
+    Previewer, Provider, Reads, RenderRequest, Text, TextBlock, TextLayer, async_trait, t,
 };
 use types::{CancelToken, Entry, Error, ExtId, Location};
 
@@ -44,13 +44,13 @@ const CANDIDATES: &[u8; 4] = b",;\t|";
 
 /// The name of a delimiter for the status bar.
 #[must_use]
-pub fn delimiter_name(delimiter: u8) -> &'static str {
+pub fn delimiter_name(delimiter: u8) -> String {
     match delimiter {
-        b',' => "comma",
-        b';' => "semicolon",
-        b'\t' => "tab",
-        b'|' => "pipe",
-        _ => "other",
+        b',' => t!("preview-markup-comma"),
+        b';' => t!("preview-markup-semicolon"),
+        b'\t' => t!("preview-markup-tab"),
+        b'|' => t!("preview-markup-pipe"),
+        _ => t!("preview-markup-other"),
     }
 }
 
@@ -265,18 +265,17 @@ impl Grid for Table {
     }
 
     fn cells(&self, range: Range<usize>) -> Vec<Vec<String>> {
-        let Some(span) = self.span(range.clone()) else {
-            return Vec::new();
-        };
-        let mut rows = parse_rows(&self.text.as_bytes()[span], self.delimiter);
-        // A record the parser skipped (an empty line) leaves the window
-        // short; the caller asked for `range`, so pad rather than shift.
-        let wanted = range.end.min(self.data_rows()).saturating_sub(range.start);
-        rows.truncate(wanted);
-        while rows.len() < wanted {
-            rows.push(Vec::new());
-        }
-        rows
+        // Each from its own start: the parser skips an empty line, and may
+        // see two rows where the index has one, and the rows after either
+        // would stand in the wrong place.
+        (range.start..range.end.min(self.data_rows()))
+            .map(|row| {
+                let span = self.span(row..row + 1)?;
+                let rows = parse_rows(&self.text.as_bytes()[span], self.delimiter);
+                rows.into_iter().next()
+            })
+            .map(Option::unwrap_or_default)
+            .collect()
     }
 }
 
@@ -325,7 +324,8 @@ impl CsvDoc {
         let header = if has_header {
             first
         } else {
-            (1..=first.len()).map(|n| format!("Column {n}")).collect()
+            let column = t!("preview-markup-column");
+            (1..=first.len()).map(|n| format!("{column} {n}")).collect()
         };
         // The raw text up to the fallback limit, cut at a character
         // boundary: the source the toggle shows and the text layer Copy
@@ -388,11 +388,11 @@ fn format_size(bytes: u64) -> String {
     if bytes < 1024 {
         format!("{bytes} B")
     } else if value < KIB * KIB {
-        format!("{:.1} KiB", value / KIB)
+        format!("{} KiB", number(value / KIB, 1))
     } else if value < KIB * KIB * KIB {
-        format!("{:.1} MiB", value / (KIB * KIB))
+        format!("{} MiB", number(value / (KIB * KIB), 1))
     } else {
-        format!("{:.2} GiB", value / (KIB * KIB * KIB))
+        format!("{} GiB", number(value / (KIB * KIB * KIB), 2))
     }
 }
 
@@ -423,23 +423,36 @@ impl PreviewDoc for CsvDoc {
     fn sections(&self) -> Vec<InfoSection> {
         let size = self.size.unwrap_or(self.bytes_read as u64);
         let mut rows = vec![
-            ("Size".to_owned(), format_size(size)),
-            ("Encoding".to_owned(), self.encoding.to_owned()),
+            (t!("preview-markup-size"), format_size(size)),
+            (t!("preview-markup-encoding"), self.encoding.to_owned()),
             (
-                "Delimiter".to_owned(),
-                delimiter_name(self.table.delimiter).to_owned(),
+                t!("preview-markup-delimiter"),
+                delimiter_name(self.table.delimiter),
             ),
-            ("Rows".to_owned(), self.table.data_rows().to_string()),
-            ("Columns".to_owned(), self.table.header.len().to_string()),
             (
-                "Header row".to_owned(),
-                if self.table.has_header { "Yes" } else { "No" }.to_owned(),
+                t!("preview-markup-rows"),
+                self.table.data_rows().to_string(),
+            ),
+            (
+                t!("preview-markup-columns"),
+                self.table.header.len().to_string(),
+            ),
+            (
+                t!("preview-markup-header-row"),
+                if self.table.has_header {
+                    t!("preview-markup-yes")
+                } else {
+                    t!("preview-markup-no")
+                },
             ),
         ];
         if self.truncated {
             rows.push((
-                "Shown".to_owned(),
-                format!("first {} MiB", self.bytes_read / (1024 * 1024)),
+                t!("preview-markup-shown"),
+                t!(
+                    "preview-markup-first",
+                    size = format!("{} MiB", self.bytes_read / (1024 * 1024))
+                ),
             ));
         }
         vec![InfoSection {
@@ -452,13 +465,13 @@ impl PreviewDoc for CsvDoc {
 
     fn status(&self) -> Vec<String> {
         vec![
-            format!(
-                "{}{} rows × {} columns",
-                self.table.data_rows(),
-                if self.truncated { "+" } else { "" },
-                self.table.header.len()
+            t!(
+                "preview-markup-rows-and-columns",
+                rows = self.table.data_rows(),
+                more = if self.truncated { "+" } else { "" },
+                columns = self.table.header.len()
             ),
-            delimiter_name(self.table.delimiter).to_owned(),
+            delimiter_name(self.table.delimiter),
             self.encoding.to_owned(),
         ]
     }
@@ -476,10 +489,6 @@ impl PreviewDoc for CsvDoc {
             (RENDERED, _) => Err(Error::Unsupported("the Rendered toggle takes on or off")),
             _ => Err(Error::Unsupported("CSV files have no other control")),
         }
-    }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
     }
 }
 
@@ -537,6 +546,7 @@ impl Previewer for CsvPreviewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::english;
     use types::{Attrs, EntryId, EntryKind, ProviderId};
 
     fn entry(name: &str) -> Entry {
@@ -616,6 +626,7 @@ mod tests {
 
     #[test]
     fn the_grid_answers_any_window_of_rows() {
+        english();
         let mut text = String::from("id;name;score\n");
         for i in 0..1000 {
             use std::fmt::Write as _;
@@ -648,6 +659,7 @@ mod tests {
 
     #[test]
     fn numeric_first_rows_get_numbered_columns() {
+        english();
         let doc = CsvDoc::new("n.csv", b"1,2,3\n4,5,6\n", false, None);
         let grid = doc.grid();
         assert_eq!(grid.header(), ["Column 1", "Column 2", "Column 3"]);
@@ -661,8 +673,27 @@ mod tests {
         assert!(rows.iter().any(|(k, v)| k == "Header row" && v == "No"));
     }
 
+    /// The pane asks for the rows in view together, and each is to stand
+    /// where it stands on its own: the parser skips an empty line, and
+    /// makes two rows of what the index takes for one.
+    #[test]
+    fn a_row_is_the_same_alone_and_among_others() {
+        for (text, rows) in [
+            ("a,b\n1,2\n\n3,4\n5,6\n", 4),
+            ("a,b\r\n1,2\r\n\r\n3,4\r\n", 3),
+            ("a,b\n5\" pipe,x\n6\" pipe,y\n7,z\n8,z\n", 3),
+        ] {
+            let grid = CsvDoc::new("a.csv", text.as_bytes(), false, None).grid();
+            assert_eq!(grid.rows(), rows, "{text:?}");
+            let alone: Vec<_> = (0..rows).flat_map(|n| grid.cells(n..n + 1)).collect();
+            assert_eq!(grid.cells(0..rows), alone, "{text:?}");
+            assert_eq!(alone.last().map(Vec::len), Some(2), "{text:?}");
+        }
+    }
+
     #[test]
     fn multi_line_fields_and_encodings_survive() {
+        english();
         let mut doc = CsvDoc::new(
             "q.csv",
             b"a,b\n1,\"two\nlines\"\n\"caf\xE9\",4\n",
@@ -715,6 +746,7 @@ mod tests {
 
     #[test]
     fn a_truncated_window_drops_its_cut_last_row_and_says_so() {
+        english();
         let doc = CsvDoc::new("t.csv", b"a,b\n1,2\n3,4\n5,", true, Some(1 << 30));
         assert_eq!(doc.grid().rows(), 2, "the cut row is left out");
         assert!(doc.status()[0].starts_with("2+ rows"));
@@ -725,12 +757,13 @@ mod tests {
 
     #[test]
     fn open_reads_through_the_provider() {
+        english();
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
         let path = dir.path().join("people.tsv");
         std::fs::write(&path, "name\tage\nAda\t36\nAlan\t41\n").unwrap_or_else(|e| panic!("{e}"));
         let fake = Arc::new(platform::Fake::new().unwrap_or_else(|e| panic!("{e}")));
         let provider: Arc<dyn Provider> = Arc::new(vfs_local::LocalProvider::new(fake));
-        let loc = Location::new(vfs_local::PROVIDER_ID, platform::paths::from_path(&path));
+        let loc = Location::new(vfs_local::PROVIDER_ID, sys::paths::from_path(&path));
         let doc = runtime::block_on(CsvPreviewer.open(&loc, provider, CancelToken::new()))
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(doc.status(), ["2 rows × 2 columns", "tab", "UTF-8"]);

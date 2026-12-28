@@ -1,19 +1,22 @@
 //! The walk itself: the `ignore` crate's parallel walker over the query's
-//! root, streaming the entries whose name contains the text.
+//! root, streaming the entries whose name contains the text, or the files
+//! whose contents do.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use ext::platform::fs::{RawEntry, RawKind};
+use ext::i18n::label;
 use ext::runtime::mpsc;
-use ext::{BoxStream, Filter, Query, QueryKind, SearchHit};
+use ext::{BoxStream, Filter, Query, QueryKind, SearchHit, t};
 use futures::StreamExt;
 use futures::stream;
 use ignore::{WalkBuilder, WalkState};
+use sys::fs::{RawEntry, RawKind};
 use types::{CancelToken, Entry, EntryId, EntryKind, Error, VPath};
 
 use crate::PROVIDER_ID;
+use crate::contents::{MAX_SIZE, Needle};
 
 /// Matches per batch before a thread hands them over. Each batch is merged
 /// into the list's sorted view, so they are kept large; the flush below
@@ -26,11 +29,13 @@ const FLUSH_AFTER: Duration = Duration::from_millis(40);
 const CHANNEL_DEPTH: usize = 16;
 
 /// What the walk looks for and skips, read off a [`Query`].
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
-    /// The name must contain this, case-insensitively. Empty matches
-    /// nothing.
+    /// The name or the contents must contain this, case-insensitively.
+    /// Empty matches nothing.
     pub text: String,
+    /// Names, contents or both.
+    pub kind: QueryKind,
     /// Descend into and report hidden entries.
     pub hidden: bool,
     /// Directory and file names never descended into or reported.
@@ -45,6 +50,7 @@ impl Options {
     pub fn from_query(q: &Query) -> Self {
         let mut options = Self {
             text: q.text.clone(),
+            kind: q.kind,
             hidden: true,
             skip: Vec::new(),
             narrow: Vec::new(),
@@ -74,28 +80,25 @@ impl Options {
     }
 }
 
-/// Streams the entries under the query's root whose name contains its
-/// text, in the order the walk finds them, each with its full path.
+/// Streams the entries under the query's root whose name or contents, as
+/// the query asks, contain its text, in the order the walk finds them, each
+/// once and with its full path.
 ///
-/// The stream carries one error and ends when the query has no root, the
-/// root is not a local location or does not exist, or the query asks for
-/// file contents, which a walk over names cannot answer.
+/// Contents are looked at in regular files only, as plain text: not in
+/// binary ones, not in ones over [`MAX_SIZE`], not through a link, and not
+/// in ones a cloud drive would have to download first.
+///
+/// The stream carries one error and ends when the query has no root or the
+/// root is not a local location or does not exist.
 #[must_use = "the walk starts, but its matches are lost unless the stream is polled"]
 pub fn search(q: &Query, cancel: CancelToken) -> BoxStream<'static, Result<Vec<SearchHit>, Error>> {
     let Some(root_loc) = &q.root else {
-        return failed(Error::Unsupported("the subdirectory search needs a root"));
+        return failed(Error::Unsupported(label(t!("search-walk-no-root"))));
     };
     if root_loc.provider != PROVIDER_ID {
-        return failed(Error::Unsupported(
-            "the subdirectory search walks the local filesystem only",
-        ));
+        return failed(Error::Unsupported(label(t!("search-walk-local-only"))));
     }
-    if q.kind != QueryKind::Name {
-        return failed(Error::Unsupported(
-            "the subdirectory search matches names, not contents",
-        ));
-    }
-    let root = match ext::platform::paths::to_path(&root_loc.path) {
+    let root = match sys::paths::to_path(&root_loc.path) {
         Ok(root) => root,
         Err(e) => return failed(e),
     };
@@ -143,23 +146,25 @@ fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
 ///
 /// The I/O error from examining the path.
 pub fn entry_at(path: &Path, vpath: &VPath) -> std::io::Result<Entry> {
+    let raw = sys::fs::stat(path)?;
+    let id = raw.id_at(vpath.as_bytes());
     let RawEntry {
         name,
-        id,
         kind,
         size,
         created,
         modified,
         accessed,
         attrs,
-    } = ext::platform::fs::stat(path)?;
+        ..
+    } = raw;
     let kind = match kind {
         RawKind::File => EntryKind::File,
         RawKind::Dir => EntryKind::Dir,
         RawKind::Other => EntryKind::Other,
         RawKind::Symlink => EntryKind::Symlink {
             target: std::fs::read_link(path)
-                .map_or_default(|target| ext::platform::paths::from_path(&target)),
+                .map_or_default(|target| sys::paths::from_path(&target)),
             broken: std::fs::metadata(path).is_err(),
         },
     };
@@ -182,6 +187,7 @@ struct Collector {
     root: PathBuf,
     root_vpath: VPath,
     opts: Options,
+    needle: Needle,
     tx: mpsc::Sender<Result<Vec<SearchHit>, Error>>,
     cancel: CancelToken,
     batch: Vec<SearchHit>,
@@ -198,6 +204,23 @@ impl Collector {
         self.tx.blocking_send(Ok(batch)).is_ok()
     }
 
+    /// Whether the text is in the file at `path`. One that cannot be read
+    /// does not have it.
+    fn contains(&self, path: &Path, entry: &Entry) -> bool {
+        if entry.kind != EntryKind::File
+            || entry.size.is_none_or(|size| size == 0 || size > MAX_SIZE)
+            || !sys::fs::is_downloaded(path).unwrap_or(false)
+        {
+            return false;
+        }
+        std::fs::File::open(path)
+            .and_then(|file| self.needle.is_in_file(file, &self.cancel))
+            .unwrap_or_else(|error| {
+                tracing::debug!(%error, path = %path.display(), "not looked into");
+                false
+            })
+    }
+
     fn visit(&mut self, entry: Result<ignore::DirEntry, ignore::Error>) -> WalkState {
         if self.cancel.is_cancelled() {
             return WalkState::Quit;
@@ -212,8 +235,12 @@ impl Collector {
         if entry.depth() == 0 {
             return WalkState::Continue;
         }
-        let name = entry.file_name().to_string_lossy();
-        if contains_ignore_case(&name, &self.opts.text) {
+        let named = self.opts.kind != QueryKind::Content
+            && contains_ignore_case(&entry.file_name().to_string_lossy(), &self.opts.text);
+        let look = !named
+            && self.opts.kind != QueryKind::Name
+            && entry.file_type().is_some_and(|kind| kind.is_file());
+        if named || look {
             let relative = entry
                 .path()
                 .strip_prefix(&self.root)
@@ -223,6 +250,7 @@ impl Collector {
                 .join(relative.as_os_str().as_encoded_bytes());
             if let Ok(found) = entry_at(entry.path(), &vpath)
                 && self.opts.admits(&found)
+                && (named || self.contains(entry.path(), &found))
             {
                 self.batch.push(SearchHit {
                     entry: found,
@@ -256,6 +284,7 @@ fn walk(
         return;
     }
     let skip: Vec<String> = opts.skip.clone();
+    let needle = Needle::new(&opts.text);
     let threads = std::thread::available_parallelism().map_or(2, |n| n.get().min(8));
     let mut builder = WalkBuilder::new(root);
     builder
@@ -275,6 +304,7 @@ fn walk(
             root: root.to_path_buf(),
             root_vpath: root_vpath.clone(),
             opts: opts.clone(),
+            needle: needle.clone(),
             tx: tx.clone(),
             cancel: cancel.clone(),
             batch: Vec::with_capacity(BATCH),

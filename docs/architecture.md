@@ -6,8 +6,9 @@ A small kernel with five extension points. Every feature plugs into them, and de
  ui-egui        the only crate that knows egui (eframe + egui_dock)
  app            command loop: Command in, Event out, undo log, settings
  model  ops     directory model; file operations as jobs
+ vfs  platform  copying between providers; the desktop, lent to plugins
  ext            the five traits every feature implements
- vfs  runtime  platform   the only crates that touch the OS
+ runtime  sys   jobs and the async runtime; files, paths and processes
  types          the data that crosses every boundary
 ```
 

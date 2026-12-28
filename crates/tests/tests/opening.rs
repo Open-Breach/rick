@@ -1,7 +1,9 @@
 //! Acceptance (issue 50, *Opening files*): Enter on an archive enters it as
 //! a location; with `archives.on_open = "system"` it goes to the default
 //! application; Mod+Enter (the `core.open_default` action) goes to the
-//! default application in both cases; and Enter on a video opens the
+//! default application in both cases; an Office document is no archive,
+//! though it is a zip inside, and opens in its application; and Enter on a
+//! video opens the
 //! system player and creates no tab, the preview pane being the only
 //! viewer.
 
@@ -12,7 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use app::{App, Command, Config, Event};
-use ext::{ActionId, Invocation, Level, UiHost};
+use ext::{ActionId, Availability, Invocation, Level, UiHost};
 use model::{OnOpen, SelectionChange, SettingsChange, TabKind};
 use platform::{ConfigDir, Fake};
 use tests::local;
@@ -222,6 +224,97 @@ fn enter_enters_an_archive_unless_the_setting_sends_it_to_the_system() {
     );
 }
 
+/// An Office document is a zip by its first bytes. It is a document all
+/// the same: Enter hands it to its application and never goes into it.
+#[test]
+fn enter_on_an_office_document_opens_its_application() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let names = ["report.docx", "BUDGET.XLSM", "talk.pptx", "letter.odt"];
+    for name in names {
+        fs::write(
+            dir.path().join(name),
+            ext_preview_office::fixtures::sample_docx("Report", "Ada", 1),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+    }
+    // A zip without an archive's name is still told by its contents.
+    write_zip(&dir.path().join("bundle"));
+    let mut d = Driver::new(
+        dir.path(),
+        vec![Arc::new(ext_vfs_archive::ArchiveExtension::new())],
+    );
+
+    for (n, name) in names.into_iter().enumerate() {
+        d.open(name);
+        assert_eq!(d.tab().location, local(dir.path()), "{name}: not entered");
+        assert_eq!(d.fake.opened().len(), n + 1, "{name}: opened once");
+        assert_eq!(d.fake.opened().last(), Some(&dir.path().join(name)));
+    }
+
+    d.open("bundle");
+    assert_eq!(d.tab().location, inside(&dir.path().join("bundle")));
+    assert_eq!(d.fake.opened().len(), names.len(), "nothing more opened");
+}
+
+/// *Browse contents* is the way into an Office document: offered for one
+/// document while archives can be browsed, and for nothing else.
+#[test]
+fn browse_contents_goes_into_an_office_document() {
+    const BROWSE: ActionId = ActionId("core.browse_contents");
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let report = dir.path().join("report.docx");
+    let document = ext_preview_office::fixtures::sample_docx("Report", "Ada", 1);
+    fs::write(&report, &document).unwrap_or_else(|e| panic!("{e}"));
+    write_zip(&dir.path().join("bundle.zip"));
+    fs::write(dir.path().join("notes.txt"), "text").unwrap_or_else(|e| panic!("{e}"));
+
+    let offered = |d: &Driver| {
+        let ctx = d
+            .app
+            .action_ctx(d.pane, Invocation::ContextMenu)
+            .unwrap_or_else(|| panic!("no active tab"));
+        d.app
+            .registry()
+            .actions()
+            .iter()
+            .any(|a| a.id() == BROWSE && a.availability(&ctx) == Availability::Enabled)
+    };
+    let browse = |d: &mut Driver| {
+        let ctx = d
+            .app
+            .action_ctx(d.pane, Invocation::ContextMenu)
+            .unwrap_or_else(|| panic!("no active tab"));
+        d.step(Command::Run {
+            action: BROWSE,
+            ctx,
+        })
+    };
+
+    let mut d = Driver::new(
+        dir.path(),
+        vec![Arc::new(ext_vfs_archive::ArchiveExtension::new())],
+    );
+    for (name, expected) in [
+        ("report.docx", true),
+        ("bundle.zip", false),
+        ("notes.txt", false),
+    ] {
+        d.select(name);
+        assert_eq!(offered(&d), expected, "{name}");
+    }
+
+    d.select("report.docx");
+    browse(&mut d);
+    assert_eq!(d.tab().location, inside(&report));
+    assert!(d.tab().listing.rows().any(|e| e.name == "word"));
+    assert_eq!(d.fake.opened(), Vec::<PathBuf>::new());
+
+    // Without the archive provider there is nothing to go in with.
+    let mut without = Driver::new(dir.path(), Vec::new());
+    without.select("report.docx");
+    assert!(!offered(&without));
+}
+
 #[test]
 fn enter_on_a_video_opens_the_system_player_and_no_tab() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
@@ -256,7 +349,7 @@ fn enter_on_a_video_opens_the_system_player_and_no_tab() {
         Event::PreviewReady { doc, .. } => Some(doc),
         _ => None,
     });
-    let mut doc = doc.unwrap_or_else(|| panic!("the media previewer did not open the clip"));
+    let doc = doc.unwrap_or_else(|| panic!("the media previewer did not open the clip"));
     assert!(
         doc.status().iter().any(|s| s.ends_with("video")),
         "a video: {:?}",

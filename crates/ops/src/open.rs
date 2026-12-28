@@ -1,15 +1,14 @@
 //! Copy name, Copy path, Copy path and name, Open with the system default,
 //! Open in the system file manager.
 
-use ext::t;
 use std::sync::Arc;
 
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Capabilities, Key,
-    Modifiers, Shortcut, UiHost,
+    Modifiers, Shortcut, Text, UiHost,
 };
 use runtime::JobRunner;
-use types::{Entry, EntryKind, Error};
+use types::{Entry, EntryKind, Error, Location, ProviderId};
 
 use crate::{State, is_trash, local_path, location_of, needs_entries};
 
@@ -53,8 +52,8 @@ impl Action for CopyName {
     fn id(&self) -> ActionId {
         ActionId("core.copy_name")
     }
-    fn label(&self) -> String {
-        t!("action-copy-name")
+    fn label(&self) -> Text {
+        Text("action-copy-name")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core
@@ -89,8 +88,8 @@ impl Action for CopyPath {
     fn id(&self) -> ActionId {
         ActionId("core.copy_path")
     }
-    fn label(&self) -> String {
-        t!("action-copy-path")
+    fn label(&self) -> Text {
+        Text("action-copy-path")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core
@@ -134,8 +133,8 @@ impl Action for CopyPathAndName {
     fn id(&self) -> ActionId {
         ActionId("core.copy_path_and_name")
     }
-    fn label(&self) -> String {
-        t!("action-copy-path-and-name")
+    fn label(&self) -> Text {
+        Text("action-copy-path-and-name")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core
@@ -168,8 +167,8 @@ impl Action for OpenDefault {
     fn id(&self) -> ActionId {
         ActionId("core.open_default")
     }
-    fn label(&self) -> String {
-        t!("action-open")
+    fn label(&self) -> Text {
+        Text("action-open")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core
@@ -268,8 +267,8 @@ impl Action for OpenInEditor {
     fn id(&self) -> ActionId {
         ActionId("core.open_in_editor")
     }
-    fn label(&self) -> String {
-        t!("action-open-in-editor")
+    fn label(&self) -> Text {
+        Text("action-open-in-editor")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core
@@ -324,6 +323,72 @@ impl Action for OpenInEditor {
     }
 }
 
+/// The extensions of the Office documents that are a zip inside: the Office
+/// Open XML and the `OpenDocument` families, templates and macro-enabled
+/// files included.
+const OFFICE_DOCUMENTS: &[&str] = &[
+    "docx", "docm", "dotx", "dotm", "xlsx", "xlsm", "xlsb", "xltx", "xltm", "pptx", "pptm", "potx",
+    "potm", "ppsx", "ppsm", "odt", "ott", "odm", "ods", "ots", "odp", "otp", "odg", "otg", "odf",
+];
+
+/// Whether `name` is that of an Office document whose contents are a zip.
+/// The archive provider can browse one, and yet it is a document: opening
+/// it goes to its application, and only *Browse contents* goes inside.
+#[must_use]
+pub fn is_office_document(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, ext)| {
+        OFFICE_DOCUMENTS
+            .iter()
+            .any(|known| ext.eq_ignore_ascii_case(known))
+    })
+}
+
+/// Goes into the selected Office document as into an archive: what opening
+/// an archive does, for a file that opens in its application instead.
+/// Offered for one local document, while the archive provider is mounted.
+pub(crate) struct BrowseContents(pub(crate) Arc<State>);
+
+impl Action for BrowseContents {
+    fn id(&self) -> ActionId {
+        ActionId("core.browse_contents")
+    }
+    fn label(&self) -> Text {
+        Text("action-browse-contents")
+    }
+    fn group(&self) -> ActionGroup {
+        ActionGroup::Core
+    }
+    fn default_shortcut(&self) -> Option<Shortcut> {
+        None
+    }
+    fn availability(&self, ctx: &ActionCtx) -> Availability {
+        if is_trash(ctx) {
+            return Availability::Hidden;
+        }
+        match ctx.selection.as_slice() {
+            [entry]
+                if entry.kind != EntryKind::Dir
+                    && entry.id.provider == ProviderId::LOCAL
+                    && is_office_document(&entry.name)
+                    && self.0.mounts.provider(ProviderId::ARCHIVE).is_some() =>
+            {
+                Availability::Enabled
+            }
+            _ => Availability::Hidden,
+        }
+    }
+    fn run(
+        &self,
+        ctx: ActionCtx,
+        _jobs: &JobRunner,
+        _ui: &dyn UiHost,
+    ) -> Result<ActionOutcome, Error> {
+        Ok(ctx.selection.first().map_or(ActionOutcome::Done, |entry| {
+            ActionOutcome::Navigate(Location::new(ProviderId::ARCHIVE, entry.path.clone()))
+        }))
+    }
+}
+
 /// Shows the current location in the system file manager, with the first
 /// selected entry selected when there is one.
 pub(crate) struct Reveal(pub(crate) Arc<State>);
@@ -332,8 +397,8 @@ impl Action for Reveal {
     fn id(&self) -> ActionId {
         ActionId("core.reveal")
     }
-    fn label(&self) -> String {
-        t!("action-reveal")
+    fn label(&self) -> Text {
+        Text("action-reveal")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core

@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 use serde::{Deserialize, Serialize};
 use types::Error;
 
-use crate::traits::TrashedItem;
+use crate::TrashedItem;
 
 /// The file name under the config directory.
 pub const TRASH_FILE: &str = "trash.toml";

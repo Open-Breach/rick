@@ -1,5 +1,6 @@
 //! Image previews: JPEG, PNG, WebP, BMP, TIFF and GIF through the `image`
-//! crate, EXIF orientation applied, downscaled to the request.
+//! crate and AVIF through a decoder of its own ([`avif`]), EXIF orientation
+//! applied, downscaled to the request.
 //!
 //! `open` reads the file and only its header: dimensions, format and EXIF
 //! come back at once, so the pane can show them while the pixels are still
@@ -19,16 +20,18 @@
 
 #![forbid(unsafe_code)]
 
+pub mod avif;
+mod exif_words;
 pub mod svg;
 
 use std::io::Cursor;
 use std::sync::Arc;
 
-use ext::Text;
+use ext::i18n::number;
 use ext::{
     API_VERSION, Capabilities, ControlId, ControlValue, Extension, Frame, Icon, InfoSection,
     Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider, Registry,
-    RenderRequest, TextLayer, Transport, Version, async_trait,
+    RenderRequest, Text, TextLayer, Version, async_trait, t,
 };
 use image::{AnimationDecoder as _, DynamicImage, ImageFormat, RgbaImage};
 use types::{CancelToken, Entry, Error, ExtId, Location};
@@ -40,12 +43,14 @@ pub const ID: ExtId = ExtId("preview-image");
 pub const MAX_BYTES: usize = 512 * 1024 * 1024;
 
 /// Raster extensions that name an image even when the sniff is cut short.
-const EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "gif", "bmp", "webp", "tif", "tiff"];
+const EXTENSIONS: &[&str] = &[
+    "jpg", "jpeg", "png", "gif", "bmp", "webp", "tif", "tiff", "avif",
+];
 
 /// Every extension the previewer claims, for the manifest: the raster
 /// formats and the vector ones, which score by content alone.
 const PREVIEWS: &[&str] = &[
-    "jpg", "jpeg", "png", "gif", "bmp", "webp", "tif", "tiff", "svg", "svgz",
+    "jpg", "jpeg", "png", "gif", "bmp", "webp", "tif", "tiff", "avif", "svg", "svgz",
 ];
 
 /// The extension: registers [`ImagePreviewer`].
@@ -69,6 +74,7 @@ impl ImagePreview {
                 id: ID,
                 name: "Image preview",
                 description: "Previews images: the common raster formats with their EXIF data, and SVG drawn at the size of the pane.",
+                icon: "IMAGE",
                 version: Version::new(0, 1, 0),
                 api_version: API_VERSION,
                 requires: Capabilities::empty(),
@@ -76,6 +82,7 @@ impl ImagePreview {
                 platforms: Platforms::ALL,
                 previews: PREVIEWS,
                 markers: &[],
+                permissions: &[],
                 connections: &[],
                 commands: &[],
             },
@@ -89,7 +96,14 @@ impl Extension for ImagePreview {
     }
 
     fn register(&self, reg: &mut Registry) -> Result<(), Error> {
-        reg.translations(&[("en", include_str!("../locales/en.ftl"))]);
+        reg.translations(&[
+            ("en", include_str!("../locales/en.ftl")),
+            ("de", include_str!("../locales/de.ftl")),
+        ]);
+        // The source view is the code previewer's document.
+        for (language, source) in ext_preview_code::TRANSLATIONS {
+            ext::i18n::add_bundled(language, source);
+        }
         reg.previewer(Arc::new(ImagePreviewer));
         Ok(())
     }
@@ -100,7 +114,15 @@ impl Extension for ImagePreview {
 #[derive(Debug, Default)]
 pub struct ImagePreviewer;
 
-/// The formats this previewer decodes.
+/// The format of an image this previewer decodes, by its first bytes.
+fn format_of(bytes: &[u8]) -> Option<ImageFormat> {
+    if avif::is_avif(bytes) {
+        return Some(ImageFormat::Avif);
+    }
+    image::guess_format(bytes).ok().filter(|f| supported(*f))
+}
+
+/// The formats decoded through the `image` crate.
 fn supported(format: ImageFormat) -> bool {
     matches!(
         format,
@@ -148,7 +170,8 @@ pub struct Header {
     pub format: ImageFormat,
     /// Width and height as stored, before orientation.
     pub stored: (u32, u32),
-    /// The EXIF orientation, 1 when absent.
+    /// The EXIF orientation, 1 when absent; of an AVIF the turn its
+    /// container gives, which replaces it.
     pub orientation: Orientation,
     /// The photo basics for File info: camera, date taken, exposure.
     pub exif: Vec<(String, String)>,
@@ -164,14 +187,19 @@ impl Header {
     /// `Error::Unsupported` when the bytes are not an image this previewer
     /// decodes.
     pub fn read(bytes: &[u8]) -> Result<Self, Error> {
-        let format = image::guess_format(bytes)
-            .ok()
-            .filter(|f| supported(*f))
-            .ok_or(Error::Unsupported("not an image this previewer decodes"))?;
-        let stored = image::ImageReader::with_format(Cursor::new(bytes), format)
-            .into_dimensions()
-            .map_err(|e| Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))?;
-        let (orientation, exif, exif_all) = read_exif(bytes);
+        let format = format_of(bytes).ok_or_else(|| {
+            Error::Unsupported(ext::i18n::label(t!("preview-image-not-an-image")))
+        })?;
+        let (mut orientation, exif, exif_all) = read_exif(bytes);
+        let stored = if format == ImageFormat::Avif {
+            let header = avif::Header::read(bytes).map_err(invalid)?;
+            orientation = header.orientation;
+            header.stored
+        } else {
+            image::ImageReader::with_format(Cursor::new(bytes), format)
+                .into_dimensions()
+                .map_err(undecodable)?
+        };
         Ok(Self {
             format,
             stored,
@@ -189,6 +217,32 @@ impl Header {
         } else {
             self.stored
         }
+    }
+}
+
+/// An error of the file's contents.
+fn invalid(message: String) -> Error {
+    Error::Io(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        message,
+    ))
+}
+
+/// The error for an image that does not decode; `reason`, in the words of
+/// the decoder, is for the log.
+fn damaged(reason: impl std::fmt::Display) -> Error {
+    tracing::debug!(%reason, "image: not decoded");
+    invalid(t!("preview-image-damaged"))
+}
+
+/// The error for what the decoders of `image` refuse: a damaged file, or
+/// one that needs more memory than they may take.
+fn undecodable(error: image::ImageError) -> Error {
+    if let image::ImageError::Limits(_) = error {
+        tracing::debug!(%error, "image: not decoded");
+        invalid(t!("preview-image-too-much-memory"))
+    } else {
+        damaged(error)
     }
 }
 
@@ -211,18 +265,19 @@ fn read_exif(bytes: &[u8]) -> (Orientation, Vec<(String, String)>, Vec<(String, 
         .filter(|o| (1..=8).contains(o))
         .map_or(Orientation(1), Orientation);
     let rows = [
-        ("Camera", exif::Tag::Make),
-        ("Model", exif::Tag::Model),
-        ("Taken", exif::Tag::DateTimeOriginal),
-        ("Exposure", exif::Tag::ExposureTime),
-        ("Aperture", exif::Tag::FNumber),
-        ("ISO", exif::Tag::PhotographicSensitivity),
-        ("Focal length", exif::Tag::FocalLength),
+        ("preview-image-camera", exif::Tag::Make),
+        ("preview-image-model", exif::Tag::Model),
+        ("preview-image-taken", exif::Tag::DateTimeOriginal),
+        ("preview-image-exposure", exif::Tag::ExposureTime),
+        ("preview-image-aperture", exif::Tag::FNumber),
+        ("preview-image-iso", exif::Tag::PhotographicSensitivity),
+        ("preview-image-focal-length", exif::Tag::FocalLength),
     ]
     .into_iter()
     .filter_map(|(label, tag)| {
         let field = exif.get_field(tag, exif::In::PRIMARY)?;
-        Some((label.to_owned(), shown_field(field, &exif)?))
+        let value = shown_field(field, &exif)?;
+        Some((t!(label), value))
     })
     .collect();
     // A position is a latitude and a longitude that are numbers.
@@ -237,10 +292,12 @@ fn read_exif(bytes: &[u8]) -> (Orientation, Vec<(String, String)>, Vec<(String, 
         .filter(|field| located || field.tag.context() != exif::Context::Gps)
         .filter_map(|field| {
             let mut value = shown_field(field, &exif)?;
-            let name = if field.ifd_num == exif::In::PRIMARY {
-                field.tag.to_string()
-            } else {
-                format!("{} ({})", field.tag, field.ifd_num)
+            let name = match field.ifd_num {
+                exif::In::PRIMARY => field.tag.to_string(),
+                exif::In::THUMBNAIL => {
+                    format!("{} ({})", field.tag, t!("preview-image-thumbnail"))
+                }
+                other => format!("{} ({other})", field.tag),
             };
             if value.chars().count() > MAX_VALUE {
                 value = value.chars().take(MAX_VALUE).collect::<String>() + "…";
@@ -291,8 +348,8 @@ fn shown_field(field: &exif::Field, exif: &exif::Exif) -> Option<String> {
     (!value.is_empty()).then_some(value)
 }
 
-/// A field's value as text: with its unit, trimmed, and without the quotes
-/// `kamadak-exif` puts around ASCII strings.
+/// A field's value as text: with its unit, trimmed, without the quotes
+/// `kamadak-exif` puts around ASCII strings, and in the language in use.
 fn shown_value(field: &exif::Field, exif: &exif::Exif) -> String {
     let text = field.display_value().with_unit(exif).to_string();
     let text = text.trim();
@@ -300,18 +357,20 @@ fn shown_value(field: &exif::Field, exif: &exif::Exif) -> String {
         .strip_prefix('"')
         .and_then(|t| t.strip_suffix('"'))
         .unwrap_or(text);
-    unquoted.trim().to_owned()
+    exif_words::worded("preview-image-exif", field, unquoted.trim())
 }
 
 /// An opened image.
 pub struct ImageDoc {
     bytes: Arc<[u8]>,
     header: Header,
-    /// Decoded, oriented frames: one, or one per GIF frame. `full` says the
-    /// cache is at native size; a scaled JPEG decode is replaced when a
-    /// larger request arrives.
+    /// Decoded, oriented frames: the first, or every one of a GIF once a
+    /// later one was asked for. `full` says the cache is at native size; a
+    /// scaled JPEG decode is replaced when a larger request arrives.
     frames: Option<Vec<RgbaImage>>,
     full: bool,
+    /// How many frames there are, known once the first is decoded.
+    count: usize,
 }
 
 impl std::fmt::Debug for ImageDoc {
@@ -337,6 +396,7 @@ impl ImageDoc {
             header,
             frames: None,
             full: false,
+            count: 0,
         })
     }
 
@@ -346,22 +406,30 @@ impl ImageDoc {
         &self.header
     }
 
-    /// Decodes for a request, reusing the cache when it is big enough.
-    fn frames_for(&mut self, req: RenderRequest) -> Result<&[RgbaImage], Error> {
+    /// Decodes for a request, reusing the cache when it is big enough. Of a
+    /// GIF the first frame is decoded alone, since a thumbnail needs no
+    /// other, and all of them for a later one.
+    fn frames_for(&mut self, page: usize, req: RenderRequest) -> Result<&[RgbaImage], Error> {
         let (want_w, want_h) = if self.header.orientation.swaps_axes() {
             (req.height, req.width)
         } else {
             (req.width, req.height)
         };
         let big_enough = self.frames.as_ref().is_some_and(|frames| {
-            self.full
-                || frames.first().is_some_and(|f| {
-                    f.width() >= want_w.min(self.header.stored.0)
-                        && f.height() >= want_h.min(self.header.stored.1)
-                })
+            if self.full {
+                return frames.len() > page || frames.len() >= self.count;
+            }
+            frames.first().is_some_and(|f| {
+                f.width() >= want_w.min(self.header.stored.0)
+                    && f.height() >= want_h.min(self.header.stored.1)
+            })
         });
         if !big_enough {
-            let (frames, full) = decode(&self.bytes, self.header.format, want_w, want_h)?;
+            let (frames, full) = decode(&self.bytes, self.header.format, want_w, want_h, page > 0)?;
+            self.count = match self.header.format {
+                ImageFormat::Gif if page == 0 => gif_frames(&self.bytes).max(1),
+                _ => frames.len(),
+            };
             let orientation = self.header.orientation;
             self.frames = Some(frames.into_iter().map(|f| orientation.apply(f)).collect());
             self.full = full;
@@ -371,36 +439,36 @@ impl ImageDoc {
 }
 
 /// Decodes `bytes`: a JPEG at the smallest DCT scale covering `want`, any
-/// other format at native size. Returns the frames and whether they are at
-/// native size.
+/// other format at native size, and of a GIF the first frame or, with
+/// `every`, all of them. Returns the frames and whether they are at native
+/// size.
 fn decode(
     bytes: &[u8],
     format: ImageFormat,
     want_w: u32,
     want_h: u32,
+    every: bool,
 ) -> Result<(Vec<RgbaImage>, bool), Error> {
-    let invalid = |e: String| Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e));
     match format {
+        ImageFormat::Avif => Ok((vec![avif::decode(bytes).map_err(invalid)?], true)),
         ImageFormat::Jpeg => {
             let mut decoder = jpeg_decoder::Decoder::new(Cursor::new(bytes));
-            decoder.read_info().map_err(|e| invalid(e.to_string()))?;
-            let info = decoder
-                .info()
-                .ok_or_else(|| invalid("no JPEG header".into()))?;
+            decoder.read_info().map_err(damaged)?;
+            let info = decoder.info().ok_or_else(|| damaged("no JPEG header"))?;
             let (w, h) = decoder
                 .scale(
                     u16::try_from(want_w.max(1)).unwrap_or(u16::MAX),
                     u16::try_from(want_h.max(1)).unwrap_or(u16::MAX),
                 )
-                .map_err(|e| invalid(e.to_string()))?;
-            let pixels = decoder.decode().map_err(|e| invalid(e.to_string()))?;
+                .map_err(damaged)?;
+            let pixels = decoder.decode().map_err(damaged)?;
             let full = (w, h) == (info.width, info.height);
             let rgba = to_rgba(
                 decoder.info().map_or(info.pixel_format, |i| i.pixel_format),
                 &pixels,
             );
             let image = RgbaImage::from_raw(u32::from(w), u32::from(h), rgba)
-                .ok_or_else(|| invalid("JPEG size mismatch".into()))?;
+                .ok_or_else(|| damaged("JPEG size mismatch"))?;
             Ok((vec![image], full))
         }
         ImageFormat::Bmp
@@ -410,37 +478,76 @@ fn decode(
             // Uncompressed pixels: sample every n-th one straight from the
             // file, so a 50 MB bitmap shows in a few milliseconds; a larger
             // request decodes it whole.
-            let header = bmp_header(bytes).ok_or_else(|| invalid("BMP header".into()))?;
+            let header = bmp_header(bytes).ok_or_else(|| damaged("BMP header"))?;
             let step = (header.width / want_w.max(1))
                 .max(header.height / want_h.max(1))
                 .max(2);
             if let Some(image) = bmp_subsampled(bytes, &header, step) {
                 Ok((vec![image], false))
             } else {
-                let image = image::load_from_memory_with_format(bytes, format)
-                    .map_err(|e| invalid(e.to_string()))?;
+                let image =
+                    image::load_from_memory_with_format(bytes, format).map_err(undecodable)?;
                 Ok((vec![image.into_rgba8()], true))
             }
         }
         ImageFormat::Gif => {
-            let decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes))
-                .map_err(|e| invalid(e.to_string()))?;
+            let decoder =
+                image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).map_err(undecodable)?;
             let frames: Vec<RgbaImage> = decoder
                 .into_frames()
-                .collect_frames()
-                .map_err(|e| invalid(e.to_string()))?
-                .into_iter()
-                .map(image::Frame::into_buffer)
-                .collect();
+                .take(if every { usize::MAX } else { 1 })
+                .map(|frame| frame.map(image::Frame::into_buffer))
+                .collect::<Result<_, _>>()
+                .map_err(undecodable)?;
             if frames.is_empty() {
-                return Err(invalid("GIF without frames".into()));
+                return Err(damaged("GIF without frames"));
             }
             Ok((frames, true))
         }
         _ => {
-            let image: DynamicImage = image::load_from_memory_with_format(bytes, format)
-                .map_err(|e| invalid(e.to_string()))?;
+            let image: DynamicImage =
+                image::load_from_memory_with_format(bytes, format).map_err(undecodable)?;
             Ok((vec![image.into_rgba8()], true))
+        }
+    }
+}
+
+/// How many frames a GIF has, counted by its blocks without decoding one.
+/// A file cut short has the frames that begin in it.
+fn gif_frames(bytes: &[u8]) -> usize {
+    /// The bytes of the colour table the flags announce.
+    fn table(flags: u8) -> usize {
+        if flags & 0x80 == 0 {
+            0
+        } else {
+            3 << ((flags & 7) + 1)
+        }
+    }
+    // The data blocks from `at`, each with its length before it, up to the
+    // empty one that ends them.
+    let after_blocks = |mut at: usize| {
+        while let Some(len) = bytes.get(at) {
+            at += 1 + usize::from(*len);
+            if *len == 0 {
+                break;
+            }
+        }
+        at
+    };
+    let mut at = 13 + bytes.get(10).map_or(0, |flags| table(*flags));
+    let mut frames = 0;
+    loop {
+        match bytes.get(at) {
+            // An extension: its kind, then its data.
+            Some(0x21) => at = after_blocks(at + 2),
+            // An image: its place and flags, its colours, the code size and
+            // the pixels.
+            Some(0x2c) => {
+                frames += 1;
+                let colours = bytes.get(at + 9).map_or(0, |flags| table(*flags));
+                at = after_blocks(at + 11 + colours);
+            }
+            _ => return frames,
         }
     }
 }
@@ -569,14 +676,11 @@ fn scaled(size: u32, scale: f64) -> u32 {
 
 impl PreviewDoc for ImageDoc {
     fn pages(&self) -> Option<usize> {
-        match (self.header.format, &self.frames) {
-            (ImageFormat::Gif, Some(frames)) if frames.len() > 1 => Some(frames.len()),
-            _ => None,
-        }
+        (self.count > 1).then_some(self.count)
     }
 
     fn render(&mut self, page: usize, req: RenderRequest) -> Result<Frame, Error> {
-        let frames = self.frames_for(req)?;
+        let frames = self.frames_for(page, req)?;
         let frame = frames.get(page).ok_or(Error::NotFound)?;
         let fitted = fit(frame, req.width.max(1), req.height.max(1));
         Ok(Frame::Rgba {
@@ -593,20 +697,21 @@ impl PreviewDoc for ImageDoc {
     fn sections(&self) -> Vec<InfoSection> {
         let (w, h) = self.header.shown();
         let mut rows = vec![
-            ("Format".to_owned(), self.format_name()),
-            ("Dimensions".to_owned(), format!("{w} × {h}")),
-            ("Size".to_owned(), format_size(self.bytes.len() as u64)),
+            (t!("preview-image-format"), self.format_name()),
+            (t!("preview-image-dimensions"), format!("{w} × {h}")),
+            (
+                t!("preview-image-size"),
+                format_size(self.bytes.len() as u64),
+            ),
         ];
         if self.header.orientation.0 != 1 {
             rows.push((
-                "Orientation".to_owned(),
+                t!("preview-image-orientation"),
                 self.header.orientation.0.to_string(),
             ));
         }
-        if let Some(frames) = &self.frames
-            && frames.len() > 1
-        {
-            rows.push(("Frames".to_owned(), frames.len().to_string()));
+        if self.count > 1 {
+            rows.push((t!("preview-image-frames"), self.count.to_string()));
         }
         rows.extend(self.header.exif.iter().cloned());
         let mut sections = vec![InfoSection {
@@ -642,10 +747,6 @@ impl PreviewDoc for ImageDoc {
     fn set_control(&mut self, _id: ControlId, _value: ControlValue) -> Result<(), Error> {
         Err(Error::Unsupported("images have no controls of their own"))
     }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
-    }
 }
 
 impl ImageDoc {
@@ -664,11 +765,11 @@ fn format_size(bytes: u64) -> String {
     if bytes < 1024 {
         format!("{bytes} B")
     } else if value < KIB * KIB {
-        format!("{:.1} KiB", value / KIB)
+        format!("{} KiB", number(value / KIB, 1))
     } else if value < KIB * KIB * KIB {
-        format!("{:.1} MiB", value / (KIB * KIB))
+        format!("{} MiB", number(value / (KIB * KIB), 1))
     } else {
-        format!("{:.2} GiB", value / (KIB * KIB * KIB))
+        format!("{} GiB", number(value / (KIB * KIB * KIB), 2))
     }
 }
 
@@ -687,7 +788,7 @@ impl Previewer for ImagePreviewer {
         if svg::is_svg(sniff) || svg::is_svgz(&entry.name, sniff) {
             return 200;
         }
-        if image::guess_format(sniff).is_ok_and(supported) {
+        if format_of(sniff).is_some() {
             return 200;
         }
         let ext = entry
@@ -709,7 +810,9 @@ impl Previewer for ImagePreviewer {
     ) -> Result<Box<dyn PreviewDoc>, Error> {
         let bytes = ext::read_bytes(&*provider, loc, Some(MAX_BYTES + 1), &cancel).await?;
         if bytes.len() > MAX_BYTES {
-            return Err(Error::Unsupported("image larger than 512 MiB"));
+            return Err(Error::Unsupported(ext::i18n::label(t!(
+                "preview-image-too-large"
+            ))));
         }
         let name = loc
             .path
@@ -730,6 +833,11 @@ mod tests {
     use super::*;
     use image::{ImageEncoder as _, Rgba};
     use types::{Attrs, EntryId, EntryKind, ProviderId};
+
+    /// Without its messages a lookup answers with the key.
+    fn english() {
+        ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
+    }
 
     fn entry(name: &str) -> Entry {
         Entry {
@@ -873,6 +981,7 @@ mod tests {
 
     #[test]
     fn jpeg_applies_exif_orientation_and_scales_the_decode() {
+        english();
         let bytes = jpeg_with_orientation(&sample(), 6);
         let mut doc = ImageDoc::new(bytes).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(doc.header().orientation, Orientation(6));
@@ -1003,15 +1112,41 @@ mod tests {
         assert!(doc.render(2, req(8, 8)).is_err());
     }
 
+    /// A long GIF used to be decoded to its last frame for one picture of
+    /// it, a thumbnail for one.
+    #[test]
+    fn the_first_gif_frame_is_decoded_alone_and_the_pages_are_known() {
+        let mut out = Cursor::new(Vec::new());
+        image::codecs::gif::GifEncoder::new(&mut out)
+            .encode_frames(
+                (0..5).map(|i| {
+                    image::Frame::new(RgbaImage::from_pixel(8, 8, Rgba([i * 50, 0, 0, 255])))
+                }),
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        let mut doc = ImageDoc::new(out.into_inner()).unwrap_or_else(|e| panic!("{e}"));
+        doc.render(0, req(8, 8)).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(doc.frames.as_ref().map(Vec::len), Some(1));
+        assert_eq!(doc.pages(), Some(5));
+        doc.render(4, req(8, 8)).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(doc.frames.as_ref().map(Vec::len), Some(5));
+        assert_eq!(doc.pages(), Some(5));
+        // Cut anywhere, the count ends there.
+        for end in 0..doc.bytes.len() {
+            assert!(gif_frames(&doc.bytes[..end]) <= 5);
+        }
+    }
+
     #[test]
     fn open_goes_through_the_provider() {
+        english();
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
         let path = dir.path().join("pic.png");
         std::fs::write(&path, encode(&sample(), ImageFormat::Png))
             .unwrap_or_else(|e| panic!("{e}"));
         let fake = Arc::new(platform::Fake::new().unwrap_or_else(|e| panic!("{e}")));
         let provider: Arc<dyn Provider> = Arc::new(vfs_local::LocalProvider::new(fake));
-        let loc = Location::new(vfs_local::PROVIDER_ID, platform::paths::from_path(&path));
+        let loc = Location::new(vfs_local::PROVIDER_ID, sys::paths::from_path(&path));
         let doc = runtime::block_on(ImagePreviewer.open(&loc, provider, CancelToken::new()))
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(
@@ -1143,6 +1278,7 @@ mod tests {
 
     #[test]
     fn a_photo_without_a_position_has_no_gps_rows_and_no_value_that_is_no_number() {
+        english();
         let doc =
             ImageDoc::new(jpeg_with(&exif_without_a_position())).unwrap_or_else(|e| panic!("{e}"));
         let sections = doc.sections();
@@ -1173,6 +1309,7 @@ mod tests {
 
     #[test]
     fn a_photo_has_file_info_with_the_camera_and_an_exif_section_with_its_tags() {
+        english();
         let doc = ImageDoc::new(photo_jpeg()).unwrap_or_else(|e| panic!("{e}"));
         let sections = doc.sections();
         assert_eq!(sections.len(), 2, "{sections:?}");
@@ -1217,5 +1354,351 @@ mod tests {
             ImageDoc::new(encode(&sample(), ImageFormat::Png)).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(plain.sections().len(), 1);
         assert!(!plain.sections()[0].rows.iter().any(|(k, _)| k == "Camera"));
+    }
+
+    /// A test picture: 48×32, its quarters red, green, blue and white. See
+    /// `tests/fixtures/README.md`.
+    macro_rules! avif_file {
+        ($name:literal) => {
+            include_bytes!(concat!("../tests/fixtures/", $name, ".avif")).as_slice()
+        };
+    }
+
+    /// Every AVIF among the test pictures, with its name.
+    fn avif_files() -> [(&'static str, &'static [u8]); 11] {
+        [
+            ("plain", avif_file!("plain")),
+            ("alpha", avif_file!("alpha")),
+            ("premultiplied", avif_file!("premultiplied")),
+            ("turned", avif_file!("turned")),
+            ("mirrored", avif_file!("mirrored")),
+            ("deep", avif_file!("deep")),
+            ("grey", avif_file!("grey")),
+            ("grid", avif_file!("grid")),
+            ("gridpre", avif_file!("gridpre")),
+            ("cropped", avif_file!("cropped")),
+            ("anim", avif_file!("anim")),
+        ]
+    }
+
+    /// The size a file is shown at, and the colours in the middle of its
+    /// quarters, row by row: `r`, `g`, `b`, `w`, `.` for transparent.
+    fn quarters(bytes: &[u8]) -> ((u32, u32), String) {
+        let mut doc = ImageDoc::new(bytes.to_vec()).unwrap_or_else(|e| panic!("{e}"));
+        let Ok(Frame::Rgba {
+            width,
+            height,
+            data,
+        }) = doc.render(0, req(1000, 1000))
+        else {
+            panic!("no pixels");
+        };
+        assert_eq!((width, height), doc.header().shown());
+        let at = |x: u32, y: u32| {
+            let i = (y * width + x) as usize * 4;
+            match data[i..i + 4] {
+                [_, _, _, 0] => '.',
+                [r, g, b, 255] => match (r > 128, g > 128, b > 128) {
+                    (true, false, false) => 'r',
+                    (false, true, false) => 'g',
+                    (false, false, true) => 'b',
+                    (true, true, true) => 'w',
+                    _ => '?',
+                },
+                _ => '?',
+            }
+        };
+        let (w, h) = (width / 4, height / 4);
+        let colours = [(w, h), (3 * w, h), (w, 3 * h), (3 * w, 3 * h)];
+        (
+            (width, height),
+            colours.iter().map(|c| at(c.0, c.1)).collect(),
+        )
+    }
+
+    #[test]
+    fn avif_shows_like_the_other_formats() {
+        for (name, size, colours) in [
+            ("plain", (48, 32), "rgbw"),
+            ("alpha", (48, 32), "r.b."),
+            ("premultiplied", (48, 32), "r.b."),
+            // 10 bits a channel.
+            ("deep", (48, 32), "rgbw"),
+            // Four tiles, their transparency a grid of its own.
+            ("grid", (128, 128), "r.b."),
+            // 48×32 that an encoder filled up to 64×64.
+            ("cropped", (48, 32), "rgbw"),
+            // The first picture of two; the second is upside down.
+            ("anim", (48, 32), "rgbw"),
+        ] {
+            let bytes = avif_files().into_iter().find(|f| f.0 == name).map(|f| f.1);
+            let bytes = bytes.unwrap_or_else(|| panic!("{name}"));
+            assert_eq!(quarters(bytes), (size, colours.to_owned()), "{name}");
+            let any_name = entry("photo.bin");
+            assert_eq!(ImagePreviewer.score(&any_name, &bytes[..64]), 200, "{name}");
+        }
+        let doc = ImageDoc::new(avif_file!("plain").to_vec()).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(doc.status(), ["48 × 32", "AVIF", "330 B"]);
+        assert_eq!(ImagePreviewer.score(&entry("a.avif"), b""), 60);
+
+        // Shades of grey, without colour in the file.
+        let grey = avif::decode(avif_file!("grey")).unwrap_or_else(|e| panic!("{e}"));
+        for ((x, y), shade) in [
+            ((12, 8), 87),
+            ((36, 8), 118),
+            ((12, 24), 52),
+            ((36, 24), 240),
+        ] {
+            let [r, g, b, a] = grey.get_pixel(x, y).0;
+            assert!(r == g && g == b && a == 255, "{x},{y}");
+            assert!(r.abs_diff(shade) <= 2, "{x},{y}: {r}, not {shade}");
+        }
+    }
+
+    /// Colours stored multiplied with a transparency of one half come out as
+    /// they were, also where the file says so of the grid, not of its tiles.
+    #[test]
+    fn avif_colours_multiplied_with_the_transparency_are_restored() {
+        let picture = avif::decode(avif_file!("gridpre")).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(picture.dimensions(), (128, 128));
+        for ((x, y), colour) in [
+            ((32, 32), [220, 30, 30, 128]),
+            ((96, 32), [30, 180, 30, 128]),
+            ((32, 96), [30, 30, 220, 128]),
+            ((96, 96), [240, 240, 240, 128]),
+        ] {
+            let pixel = picture.get_pixel(x, y).0;
+            assert!(
+                pixel.iter().zip(colour).all(|(a, b)| a.abs_diff(b) <= 6),
+                "{x},{y}: {pixel:?}, not {colour:?}"
+            );
+        }
+    }
+
+    /// A box that cuts the picture is followed where it fits, and left
+    /// aside where it makes no sense.
+    #[test]
+    fn avif_is_cut_as_the_container_says() {
+        let file = avif_file!("cropped");
+        let at = file.windows(4).position(|w| w == b"clap");
+        let at = at.unwrap_or_else(|| panic!("no clap box")) + 4;
+        // 32×16 with its middle 4 to the left of and 8 above the picture's.
+        let clap = |numbers: [i32; 8]| {
+            let mut bytes = file.to_vec();
+            for (i, number) in numbers.iter().enumerate() {
+                bytes[at + 4 * i..at + 4 * i + 4].copy_from_slice(&number.to_be_bytes());
+            }
+            bytes
+        };
+        let whole = avif::decode(&clap([64, 1, 64, 1, 0, 1, 0, 1]));
+        let whole = whole.unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(whole.dimensions(), (64, 64));
+        let part = clap([32, 1, 32, 2, -8, 2, -8, 1]);
+        let header = Header::read(&part).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(header.shown(), (32, 16));
+        let part = avif::decode(&part).unwrap_or_else(|e| panic!("{e}"));
+        let expected = image::imageops::crop_imm(&whole, 12, 16, 32, 16);
+        assert!(part.pixels().eq(expected.to_image().pixels()));
+        for wrong in [
+            [65, 1, 64, 1, 0, 1, 0, 1],
+            [32, 1, 32, 1, 17, 1, 0, 1],
+            [33, 2, 32, 1, 0, 1, 0, 1],
+            [32, 0, 32, 1, 0, 1, 0, 1],
+            [0, 1, 32, 1, 0, 1, 0, 1],
+            [-1, 1, 32, 1, i32::MIN, 1, i32::MAX, -1],
+        ] {
+            let header = Header::read(&clap(wrong)).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(header.shown(), (64, 64), "{wrong:?}");
+        }
+    }
+
+    /// The container turns the picture, and the EXIF orientation of the
+    /// same file does not turn it again.
+    #[test]
+    fn avif_stands_upright_once() {
+        english();
+        // A quarter to the left; its EXIF says a quarter to the right.
+        let turned = avif_file!("turned");
+        assert_eq!(quarters(turned), ((32, 48), "gwrb".to_owned()));
+        let header = Header::read(turned).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(header.orientation, Orientation(8));
+        let row = |label: &str| {
+            let row = header.exif.iter().find(|r| r.0 == label);
+            row.map(|r| r.1.as_str())
+        };
+        assert_eq!(row("Camera"), Some("Rick"));
+        assert_eq!(row("Taken"), Some("2026-12-25 10:20"));
+        // Turned the same way, then top and bottom swapped.
+        assert_eq!(
+            quarters(avif_file!("mirrored")),
+            ((32, 48), "rbgw".to_owned())
+        );
+    }
+
+    /// Every way `irot` and `imir` combine, against the turn made in steps.
+    #[test]
+    fn avif_turns_and_mirrors_as_the_container_says() {
+        use image::imageops;
+        let file = avif_file!("mirrored");
+        let place = |kind: &[u8]| {
+            let at = file.windows(4).position(|w| w == kind);
+            at.unwrap_or_else(|| panic!("no {kind:?}")) + 4
+        };
+        let (irot, imir) = (place(b"irot"), place(b"imir"));
+        for turns in 0..4_u8 {
+            for axis in 0..2_u8 {
+                let mut bytes = file.to_vec();
+                bytes[irot] = turns;
+                bytes[imir] = axis;
+                let mut expected = sample();
+                for _ in 0..turns {
+                    expected = imageops::rotate270(&expected);
+                }
+                let expected = if axis == 0 {
+                    imageops::flip_vertical(&expected)
+                } else {
+                    imageops::flip_horizontal(&expected)
+                };
+                let header = Header::read(&bytes).unwrap_or_else(|e| panic!("{e}"));
+                let shown = header.orientation.apply(sample());
+                assert!(shown == expected, "{turns} turns, axis {axis}");
+            }
+        }
+    }
+
+    #[test]
+    fn is_avif_goes_by_the_brands() {
+        let brands = |major: &[u8; 4], compatible: &[u8]| {
+            let mut bytes = vec![0, 0, 0, u8::try_from(16 + compatible.len()).unwrap_or(0)];
+            bytes.extend_from_slice(b"ftyp");
+            bytes.extend_from_slice(major);
+            bytes.extend_from_slice(&[0; 4]);
+            bytes.extend_from_slice(compatible);
+            bytes
+        };
+        assert!(avif::is_avif(&brands(b"avif", b"")));
+        assert!(avif::is_avif(&brands(b"avis", b"msf1")));
+        assert!(avif::is_avif(&brands(b"mif1", b"miafavif")));
+        for (major, compatible) in [
+            (b"heic", b"mif1heic".as_slice()),
+            (b"mif1", b"heic"),
+            (b"isom", b"avif"),
+            (b"crx ", b"crx isom"),
+        ] {
+            assert!(!avif::is_avif(&brands(major, compatible)), "{major:?}");
+        }
+        assert!(!avif::is_avif(b""));
+        assert!(!avif::is_avif(b"\0\0\0\x18ftypavi"));
+    }
+
+    /// A damaged file is a message or a picture that looks wrong, never a
+    /// panic, let alone the end of the process, which rav1d 1.1.0 made of
+    /// it: cut short at every length, and with single bytes changed.
+    #[test]
+    fn a_damaged_avif_is_a_message() {
+        let try_it = |bytes: Vec<u8>| -> Result<(), Error> {
+            ImageDoc::new(bytes)?.render(0, req(1000, 1000)).map(drop)
+        };
+        for (name, file) in avif_files() {
+            assert!(try_it(file.to_vec()).is_ok(), "{name}");
+            for length in (0..file.len()).step_by(17) {
+                // What an animation has after its first picture may go.
+                let result = try_it(file[..length].to_vec());
+                assert!(result.is_err() || name == "anim", "{name} cut at {length}");
+            }
+            let mut refused = 0;
+            for at in (0..file.len()).step_by(11) {
+                for change in [0x01, 0xff] {
+                    let mut bytes = file.to_vec();
+                    bytes[at] ^= change;
+                    refused += usize::from(try_it(bytes).is_err());
+                }
+            }
+            assert!(refused > 0, "{name}");
+        }
+    }
+
+    /// A grid of 128×128 tiles, all the same one, is refused at once rather
+    /// than decoded for many seconds.
+    #[test]
+    fn an_avif_of_too_many_tiles_is_refused() {
+        /// A box of the parts.
+        fn boxed(kind: [u8; 4], parts: &[&[u8]]) -> Vec<u8> {
+            let body = parts.concat();
+            let size = u32::try_from(8 + body.len()).unwrap_or_else(|e| panic!("{e}"));
+            [&size.to_be_bytes(), kind.as_slice(), &body].concat()
+        }
+        let full = [0; 4];
+        let size = [0, 0, 0x20, 0, 0, 0, 0x20, 0]; // 8192×8192
+        let file = |rows: u8, columns: u8| {
+            let count = (u16::from(rows) + 1) * (u16::from(columns) + 1);
+            let tiles = [[0, 1], count.to_be_bytes()].concat();
+            let tiles = [tiles, [0, 2].repeat(count.into())].concat();
+            let grid = [&[0, 1, rows, columns], size.as_slice()].concat();
+            let item = |id, kind| boxed(*b"infe", &[&[2, 0, 0, 0, 0, id, 0, 0], kind, &[0]]);
+            let meta = [
+                boxed(*b"pitm", &[&full, &[0, 1]]),
+                boxed(
+                    *b"iinf",
+                    &[&full, &[0, 2], &item(1, b"grid"), &item(2, b"av01")],
+                ),
+                boxed(
+                    *b"iloc",
+                    &[
+                        &[1, 0, 0, 0, 0x44, 0, 0, 1],
+                        &[0, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 12],
+                    ],
+                ),
+                boxed(*b"iref", &[&full, &boxed(*b"dimg", &[&tiles])]),
+                boxed(
+                    *b"iprp",
+                    &[
+                        &boxed(*b"ipco", &[&boxed(*b"ispe", &[&full, &size])]),
+                        &boxed(*b"ipma", &[&full, &[0, 0, 0, 1, 0, 1, 1, 1]]),
+                    ],
+                ),
+                boxed(*b"idat", &[&grid]),
+            ];
+            let brand = boxed(*b"ftyp", &[b"avif", &full, b"avif"]);
+            [brand, boxed(*b"meta", &[&full, &meta.concat()])].concat()
+        };
+        english();
+        let many = avif::decode(&file(127, 127)).err();
+        assert_eq!(many.as_deref(), Some("the AVIF has too many tiles: 16384"));
+        // So few are looked for, and the tile has no data.
+        let few = avif::decode(&file(1, 1)).err();
+        assert_eq!(few.as_deref(), Some("the AVIF is damaged or cut short"));
+    }
+
+    /// An animation without a still picture beside it says so, and is not
+    /// called damaged.
+    #[test]
+    fn an_avif_without_a_still_picture_says_so() {
+        english();
+        let mut bytes = avif_file!("anim").to_vec();
+        let at = bytes.windows(4).position(|w| w == b"meta");
+        let at = at.unwrap_or_else(|| panic!("no meta box"));
+        bytes[at..at + 4].copy_from_slice(b"free");
+        let Err(error) = ImageDoc::new(bytes) else {
+            panic!("opened");
+        };
+        assert!(error.to_string().contains("no still picture"), "{error}");
+    }
+
+    /// Sizes no computer has the memory for are refused before a pixel is
+    /// decoded.
+    #[test]
+    fn a_huge_avif_is_refused() {
+        english();
+        let file = avif_file!("plain");
+        let at = file.windows(4).position(|w| w == b"ispe");
+        let at = at.unwrap_or_else(|| panic!("no size")) + 8;
+        let mut bytes = file.to_vec();
+        bytes[at..at + 8].copy_from_slice(&[0, 1, 0, 0, 0, 1, 0, 0]);
+        let mut doc = ImageDoc::new(bytes).unwrap_or_else(|e| panic!("{e}"));
+        let Err(error) = doc.render(0, req(100, 100)) else {
+            panic!("decoded");
+        };
+        assert!(error.to_string().contains("too large: 65536 × 65536"));
     }
 }

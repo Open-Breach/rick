@@ -8,9 +8,9 @@
 //! contributes nothing visible.
 //!
 //! The crate builds as a `cdylib` that the plugin host loads from
-//! `plugins/zfs/` through the entry point [`ext::plugin!`] declares, and as
-//! an `rlib` for the binary's opt-in `zfs` feature and the tests. Its
-//! manifest names Linux as its only platform.
+//! `plugins/zfs/`, shipped behind the C interface (the feature `boundary`),
+//! and as an `rlib` for the binary's opt-in `zfs` feature, its helper and
+//! the tests. Its manifest names Linux as its only platform.
 
 // `deny`, not `forbid`: the entry point's `#[no_mangle]` carries its own
 // allowance (QUESTIONS.md 82).
@@ -87,6 +87,7 @@ impl ZfsExtension {
                 id: ID,
                 name: "ZFS",
                 description: "Shows the snapshots of OpenZFS datasets as read-only folders, lists the versions of a file, restores from a snapshot, manages snapshots and edits a dataset's safe properties.",
+                icon: "",
                 version: Version::parse(env!("CARGO_PKG_VERSION"))
                     .unwrap_or_else(|_| Version::new(0, 0, 0)),
                 api_version: API_VERSION,
@@ -95,6 +96,7 @@ impl ZfsExtension {
                 platforms: Platforms::LINUX,
                 previews: &[],
                 markers: &[],
+                permissions: &[ext::permission::FILESYSTEM, ext::permission::PROGRAMS],
                 connections: &[],
                 commands: &[],
             },
@@ -128,11 +130,11 @@ impl Extension for ZfsExtension {
         );
         let shared = Arc::new(actions::Shared {
             datasets: Arc::clone(&self.datasets),
-            platform: reg.platform().cloned(),
+            host: reg.host().cloned(),
             elevate: reg
-                .platform()
+                .host()
                 .filter(|_| zfs::find_program("pkexec").is_some())
-                .map(|p| Arc::clone(p) as Arc<dyn ext::platform::Elevate>),
+                .cloned(),
             helper: helper::path(),
         });
         for action in actions::all(&shared) {
@@ -142,7 +144,11 @@ impl Extension for ZfsExtension {
     }
 }
 
-ext::plugin!(|| Arc::new(ZfsExtension::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(
+    || Arc::new(ZfsExtension::new()) as Arc<dyn Extension>,
+    protocol_min = 2
+);
 
 #[cfg(test)]
 mod tests;

@@ -14,7 +14,8 @@ ext = { workspace = true }
 vfs = { workspace = true }
 vfs-local = { workspace = true }
 vfs-rick = { workspace = true }
-tokio = { workspace = true, features = ["io-util"] }
+tokio = { workspace = true, features = ["io-util", "sync"] }
+futures = { workspace = true }
 tracing = { workspace = true }
 globset = { workspace = true }
 regex = { workspace = true }
@@ -30,7 +31,6 @@ base64 = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
-futures = { workspace = true }
 
 [lints]
 workspace = true

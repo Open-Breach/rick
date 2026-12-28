@@ -21,6 +21,24 @@ fn build(version: &str, rick: &str, platform: &str) -> serde_json::Value {
     })
 }
 
+/// The same behind the C interface: `protocols` are the one it was built
+/// with and the oldest it works with.
+fn speaking(version: &str, rick: &str, protocols: (u32, u32)) -> serde_json::Value {
+    let mut build = build(version, rick, "linux-x64");
+    (build["protocol"], build["protocol_min"]) = (json!(protocols.0), json!(protocols.1));
+    build
+}
+
+/// A Rick that speaks the protocols 2 to 4.
+fn host<'a>(platform: &'a str, rick: &'a str) -> Host<'a> {
+    let protocols = Some((4, 2));
+    Host {
+        platform,
+        rick,
+        protocols,
+    }
+}
+
 /// An index of `schema` with Git and its `builds`, and S3 with one build
 /// for Linux and Rick 0.6.0.
 fn index(schema: u32, builds: &[serde_json::Value]) -> serde_json::Value {
@@ -38,6 +56,7 @@ fn index(schema: u32, builds: &[serde_json::Value]) -> serde_json::Value {
                         "publisher": "Open-Breach",
                         "meta": {
                             "points": ["decorator", "action"],
+                            "icon": "GIT_BRANCH",
                             "triggers": { "markers": [".git"] },
                         },
                         "builds": builds,
@@ -480,7 +499,7 @@ fn a_build_fits_one_platform_and_one_rick_as_whole_strings() {
     ));
     let git = index.plugin("git").unwrap_or_else(|| panic!("git"));
     let fitting = |platform: &str, rick: &str| {
-        git.fitting(platform, rick)
+        git.fitting(host(platform, rick))
             .map(|build| (build.version.as_str(), build.platform.as_str()))
     };
     assert_eq!(fitting("linux-x64", "0.6.0"), Some(("0.6.0", "linux-x64")));
@@ -499,7 +518,7 @@ fn a_build_fits_one_platform_and_one_rick_as_whole_strings() {
 
     // The offer of a Rick: the plugins with such a build, in the index's
     // order, each with it.
-    let Offer::Plugins(offered) = index.offer("linux-x64", "0.6.0") else {
+    let Offer::Plugins(offered) = index.offer(host("linux-x64", "0.6.0")) else {
         panic!("a release is offered a list");
     };
     let ids: Vec<(&str, &str)> = offered
@@ -507,18 +526,18 @@ fn a_build_fits_one_platform_and_one_rick_as_whole_strings() {
         .map(|o| (o.plugin.id.as_str(), o.build.version.as_str()))
         .collect();
     assert_eq!(ids, [("git", "0.6.0"), ("vfs-s3", "0.6.0")]);
-    let Offer::Plugins(offered) = index.offer("macos-arm64", "0.6.0") else {
+    let Offer::Plugins(offered) = index.offer(host("macos-arm64", "0.6.0")) else {
         panic!("a release is offered a list");
     };
     assert_eq!(offered.len(), 1, "S3 has no build for macOS here");
     // A release the registry does not have, between two it has and after
     // the newest: an empty list, and nobody's fault.
     assert_eq!(
-        index.offer("linux-x64", "0.5.5"),
+        index.offer(host("linux-x64", "0.5.5")),
         Offer::Plugins(Vec::new())
     );
     assert_eq!(
-        index.offer("linux-x64", "0.7.0"),
+        index.offer(host("linux-x64", "0.7.0")),
         Offer::Plugins(Vec::new())
     );
 }
@@ -533,20 +552,28 @@ fn a_pre_release_fits_nothing_and_neither_does_a_rick_older_than_the_registry() 
             build("0.7.0-dev", "0.7.0-dev", "linux-x64"),
         ],
     ));
-    assert_eq!(index.offer("linux-x64", "0.7.0-dev"), Offer::PreRelease);
-    assert_eq!(index.offer("linux-x64", "0.6.0-rc.1"), Offer::PreRelease);
+    assert_eq!(
+        index.offer(host("linux-x64", "0.7.0-dev")),
+        Offer::PreRelease
+    );
+    assert_eq!(
+        index.offer(host("linux-x64", "0.6.0-rc.1")),
+        Offer::PreRelease
+    );
     assert!(is_pre_release("0.6.0-dev") && is_pre_release("nightly-2026"));
     assert!(!is_pre_release("0.6.0") && !is_pre_release("0.6.0+build.5"));
 
     // The registry's oldest release is 0.6.0 (the pre-release build is
     // newer than it): a 0.5 is told its plugins are gone.
-    assert_eq!(index.offer("linux-x64", "0.5.0"), Offer::TooOld);
-    assert_eq!(index.offer("windows-x64", "0.5.9"), Offer::TooOld);
-    assert!(matches!(index.offer("linux-x64", "0.6.0"), Offer::Plugins(list) if list.len() == 2));
+    assert_eq!(index.offer(host("linux-x64", "0.5.0")), Offer::TooOld);
+    assert_eq!(index.offer(host("windows-x64", "0.5.9")), Offer::TooOld);
+    assert!(
+        matches!(index.offer(host("linux-x64", "0.6.0")), Offer::Plugins(list) if list.len() == 2)
+    );
     // An index without a build is too old for nobody.
     let empty = parsed(&json!({ "schema": 1, "apps": {} }));
     assert_eq!(
-        empty.offer("linux-x64", "0.1.0"),
+        empty.offer(host("linux-x64", "0.1.0")),
         Offer::Plugins(Vec::new())
     );
 }
@@ -563,10 +590,60 @@ fn of_two_builds_for_one_rick_the_higher_plugin_version_fits() {
     ));
     let git = index.plugin("git").unwrap_or_else(|| panic!("git"));
     assert_eq!(
-        git.fitting("linux-x64", "0.6.0")
+        git.fitting(host("linux-x64", "0.6.0"))
             .map(|b| b.version.as_str()),
         Some("0.6.10")
     );
+}
+
+#[test]
+fn a_build_with_a_protocol_fits_every_rick_that_speaks_it() {
+    let index = parsed(&index(
+        SCHEMA,
+        &[
+            // For a Rick that is gone, for one of today, for one to come.
+            speaking("0.7.0", "0.7.0", (1, 1)),
+            speaking("0.7.1", "0.7.1", (3, 2)),
+            speaking("0.9.0", "0.9.0", (6, 5)),
+            // Of a release before the protocols: for that one alone.
+            build("0.9.9", "0.6.2", "linux-x64"),
+        ],
+    ));
+    let git = index.plugin("git").unwrap_or_else(|| panic!("git"));
+    let fitting = |rick, protocols| {
+        let host = Host {
+            protocols,
+            ..host("linux-x64", rick)
+        };
+        git.fitting(host).map(|build| build.version.as_str())
+    };
+    // Whatever the release is called: older, the same, newer.
+    for rick in ["0.7.0", "0.7.1", "0.8.0", "1.0.0"] {
+        assert_eq!(fitting(rick, Some((4, 2))), Some("0.7.1"), "{rick}");
+    }
+    assert_eq!(fitting("0.8.0", Some((1, 1))), Some("0.7.0"));
+    assert_eq!(fitting("0.8.0", Some((5, 4))), Some("0.9.0"));
+    assert_eq!(fitting("0.8.0", Some((4, 4))), None, "one too old, one new");
+    // The Rick of the old kind takes its own and no other.
+    assert_eq!(fitting("0.6.2", None), Some("0.9.9"));
+    assert_eq!(fitting("0.7.0", None), None);
+    // Another platform is still another platform.
+    assert_eq!(git.fitting(host("macos-arm64", "0.8.0")), None);
+    // One that names no oldest protocol works with its own alone.
+    let mut own = speaking("0.7.0", "0.7.0", (3, 3));
+    own.as_object_mut().map(|own| own.remove("protocol_min"));
+    let own: Build = serde_json::from_value(own).unwrap_or_else(|e| panic!("{e}"));
+    assert!(host("linux-x64", "0.8.0").loads(&own));
+    let before = Host {
+        protocols: Some((2, 1)),
+        ..host("linux-x64", "0.8.0")
+    };
+    assert!(!before.loads(&own));
+    // A Rick older than every release of the list is offered what fits.
+    assert!(matches!(
+        index.offer(host("linux-x64", "0.5.0")),
+        Offer::Plugins(list) if list.len() == 1
+    ));
 }
 
 #[test]
@@ -578,9 +655,11 @@ fn an_index_is_read_leniently_and_only_as_far_as_rick_s_entry() {
     assert_eq!(git.name, "Git");
     assert_eq!(git.publisher, "Open-Breach");
     assert_eq!(git.meta.points, ["decorator", "action"]);
+    assert_eq!(git.meta.icon, "GIT_BRANCH");
     assert_eq!(git.meta.triggers.markers, [".git"]);
     assert_eq!(git.meta.triggers.previews, [] as [String; 0]);
     let s3 = index.plugin("vfs-s3").unwrap_or_else(|| panic!("vfs-s3"));
+    assert_eq!(s3.meta.icon, "", "an entry from before Rick wrote it");
     assert_eq!(
         s3.meta.triggers.connections,
         [Connection {

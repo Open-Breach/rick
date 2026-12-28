@@ -9,32 +9,28 @@ repository.workspace = true
 [dependencies]
 types = { workspace = true }
 runtime = { workspace = true }
+# The part of the OS layer a plugin links too, re-exported for the kernel.
+sys = { workspace = true }
+# The services an extension is lent, which `lend` answers from here.
+ext = { workspace = true }
 arboard = { workspace = true }
 async-trait = { workspace = true }
 # The settings portal's change signals (`appearance`).
 futures = { workspace = true }
 raw-window-handle = { workspace = true }
-rayon = { workspace = true }
-rfd = { workspace = true, features = ["xdg-portal", "tokio"] }
+rfd = { workspace = true, features = ["xdg-portal"] }
 serde = { workspace = true }
 # The request and reply of `rick-perms`, the privileged helper (`perms::helper`).
 serde_json = { workspace = true }
-# The SSH agent's socket (`agent`): a Unix socket on Linux and macOS, the
-# OpenSSH agent's named pipe on Windows, opened on the one runtime; the
-# single-instance endpoint (`instance`) is the same kind of socket or pipe,
-# with the one message framed over it.
+# The single-instance endpoint (`instance`): a Unix socket on Linux and
+# macOS, a named pipe on Windows, with the one message framed over it.
 tokio = { workspace = true, features = ["net", "time", "io-util", "macros"] }
 tempfile = { workspace = true }
-thiserror = { workspace = true }
 toml = { workspace = true }
-# The 7-Zip library behind the disk images (`sevenzip`), loaded at run
-# time from the plugins directory or a known install.
-libloading = { workspace = true }
 tracing = { workspace = true }
-# The platform keychain behind `Secrets`: one store per operating system,
-# chosen by the crate itself (Secret Service over zbus on Linux, Keychain
-# on macOS, the Credential Manager on Windows).
-keyring = { workspace = true }
+# The platform keychain behind `Secrets`; its store is below, one for each
+# operating system.
+keyring-core = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = { workspace = true }
@@ -43,13 +39,18 @@ wayland-client = { workspace = true }
 wayland-backend = { workspace = true }
 wayland-protocols = { workspace = true }
 x11rb = { workspace = true, features = ["randr"] }
+wl-clipboard-rs = { workspace = true }
 # The session bus: `org.freedesktop.FileManager1` (`file_manager`).
 zbus = { workspace = true }
+# The keychain: the Secret Service, over zbus.
+zbus-secret-service-keyring-store = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# The keychain: Keychain Services.
+apple-native-keyring-store = { workspace = true }
 libc = { workspace = true }
 objc2 = { workspace = true }
-objc2-foundation = { workspace = true, features = ["NSArray", "NSFileManager", "NSURL", "NSError", "NSString", "NSGeometry", "NSDate"] }
+objc2-foundation = { workspace = true, features = ["NSArray", "NSData", "NSDictionary", "NSValue", "NSFileManager", "NSURL", "NSError", "NSString", "NSGeometry", "NSDate"] }
 objc2-app-kit = { workspace = true, features = [
     "NSApplication",
     "NSDragging",
@@ -59,6 +60,7 @@ objc2-app-kit = { workspace = true, features = [
     "NSGraphicsContext",
     "NSImage",
     "NSPasteboard",
+    "NSPasteboardItem",
     "NSResponder",
     "NSScreen",
     "NSView",
@@ -68,14 +70,18 @@ objc2-app-kit = { workspace = true, features = [
 rustix = { workspace = true, features = ["fs", "process", "std"] }
 
 [target.'cfg(windows)'.dependencies]
+# The keychain: the Credential Manager.
+windows-native-keyring-store = { workspace = true }
 windows-core = { workspace = true }
-junction = { workspace = true }
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_NetworkManagement_NetManagement",
+    "Win32_NetworkManagement_WNet",
     "Win32_Security",
     "Win32_Security_Authorization",
+    "Win32_System_Console",
+    "Win32_System_DataExchange",
     "Win32_System_Memory",
     "Win32_System_Threading",
     "Win32_Storage_FileSystem",
@@ -94,6 +100,10 @@ windows = { workspace = true, features = [
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The stand-in for udisks, which lists its objects.
+zbus = { workspace = true, features = ["object-manager"] }
 
 [lints]
 workspace = true

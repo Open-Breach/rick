@@ -4,7 +4,7 @@
 //! Each command runs first with the user's own rights, as a job. When ZFS
 //! refuses it for lack of permission, the job hands the application a
 //! question ("Run as administrator?") through [`ActionOutcome::Later`]; on
-//! yes the same commands run once more through the platform's elevation
+//! yes the same commands run once more through the host's elevation
 //! prompt, on no or a dismissed prompt the user is told that permission was
 //! denied. Without an elevation prompt (no `pkexec`) the failure names the
 //! `zfs allow` permissions the user would need. Arguments come only from
@@ -15,11 +15,12 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use ext::platform::{Elevate, ElevatedOutput};
+use ext::i18n::label;
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Continuation, Field,
-    Form, FormLater, JobRunner, PreviewRow, Shortcut, UiHost, Values, t,
+    Form, FormLater, JobRunner, PreviewRow, Shortcut, Text, UiHost, Values, t,
 };
+use ext::{ElevatedOutput, Host};
 use types::{Error, Progress};
 
 use crate::actions::{GROUP, Shared, local_path};
@@ -190,7 +191,7 @@ pub fn run_first(datasets: &Datasets, batch: &Batch) -> FirstRun {
         let outcome = datasets
             .zfs()
             .run(command)
-            .map_err(|e| ZfsError::Other(e.to_string()))
+            .map_err(|e| ZfsError::Other(ext::said(&e)))
             .and_then(classify);
         match outcome {
             Ok(_) => {}
@@ -229,7 +230,7 @@ pub fn run_first(datasets: &Datasets, batch: &Batch) -> FirstRun {
 /// other failures.
 pub fn run_elevated(
     datasets: &Datasets,
-    elevate: &dyn Elevate,
+    elevate: &dyn Host,
     program: &std::path::Path,
     batch: &Batch,
 ) -> Result<(), Error> {
@@ -267,7 +268,7 @@ pub fn run_elevated(
                 return Err(refused(batch.needs()));
             }
             Err(error) => {
-                let _ = writeln!(failed, "{error}");
+                let _ = writeln!(failed, "{}", ext::said(&error));
             }
         }
     }
@@ -345,7 +346,7 @@ fn spawn_elevated(
     shared: &Arc<Shared>,
     jobs: &JobRunner,
     name: String,
-    elevate: Arc<dyn Elevate>,
+    elevate: Arc<dyn Host>,
     program: PathBuf,
     batch: Batch,
 ) -> ActionOutcome {
@@ -366,7 +367,7 @@ fn name_form(title: String, ok: String, dataset: &str, name: String, extra: Opti
     let mut form = Form::new(title, ok).field(
         Field::text("name", t!("zfs-snapshot-name"), name, "")
             .mono()
-            .required(t!("zfs-name-empty")),
+            .warning(t!("zfs-name-empty")),
     );
     if let Some(field) = extra {
         form = form.field(field);
@@ -386,7 +387,8 @@ fn name_form(title: String, ok: String, dataset: &str, name: String, extra: Opti
 /// The dataset of the pane's live location.
 fn live_dataset(shared: &Shared, ctx: &ActionCtx) -> Option<String> {
     let dir = local_path(&ctx.location)?;
-    shared.datasets.dataset_of(&dir).map(|fs| fs.name.clone())
+    let fs = shared.datasets.known()?.dataset_of(&dir)?;
+    Some(fs.name.clone())
 }
 
 /// The snapshots selected at the dataset level of the `zfs` provider, with
@@ -421,8 +423,8 @@ impl Action for Create {
         CREATE
     }
 
-    fn label(&self) -> String {
-        t!("zfs-create-snapshot")
+    fn label(&self) -> Text {
+        Text("zfs-create-snapshot")
     }
 
     fn group(&self) -> ActionGroup {
@@ -448,7 +450,7 @@ impl Action for Create {
         ui: &dyn UiHost,
     ) -> Result<ActionOutcome, Error> {
         let dataset = live_dataset(&self.0, &ctx)
-            .ok_or(Error::Unsupported("the folder is in no ZFS dataset"))?;
+            .ok_or_else(|| Error::Unsupported(label(t!("zfs-no-dataset"))))?;
         let form = name_form(
             t!("zfs-create-snapshot-of", dataset = dataset.clone()),
             t!("zfs-create"),
@@ -485,8 +487,8 @@ impl Action for Rename {
         RENAME
     }
 
-    fn label(&self) -> String {
-        t!("zfs-rename-snapshot")
+    fn label(&self) -> Text {
+        Text("zfs-rename-snapshot")
     }
 
     fn group(&self) -> ActionGroup {
@@ -514,10 +516,10 @@ impl Action for Rename {
         ui: &dyn UiHost,
     ) -> Result<ActionOutcome, Error> {
         let Some((dataset, names)) = selected_snapshots(&ctx) else {
-            return Err(Error::Unsupported("not in a snapshot list"));
+            return Err(Error::Unsupported(label(t!("zfs-not-in-snapshot-list"))));
         };
         let [old] = names.as_slice() else {
-            return Err(Error::Unsupported("select one snapshot"));
+            return Err(Error::Unsupported(label(t!("zfs-one-snapshot"))));
         };
         let form = name_form(
             t!("zfs-rename-snapshot"),
@@ -558,8 +560,8 @@ impl Action for Destroy {
         DESTROY
     }
 
-    fn label(&self) -> String {
-        t!("zfs-destroy-snapshot")
+    fn label(&self) -> Text {
+        Text("zfs-destroy-snapshot")
     }
 
     fn group(&self) -> ActionGroup {
@@ -585,10 +587,10 @@ impl Action for Destroy {
         ui: &dyn UiHost,
     ) -> Result<ActionOutcome, Error> {
         let Some((dataset, names)) = selected_snapshots(&ctx) else {
-            return Err(Error::Unsupported("not in a snapshot list"));
+            return Err(Error::Unsupported(label(t!("zfs-not-in-snapshot-list"))));
         };
         if names.is_empty() {
-            return Err(Error::Unsupported("select snapshots"));
+            return Err(Error::Unsupported(label(t!("zfs-some-snapshots"))));
         }
         let full: Vec<String> = names.iter().map(|n| format!("{dataset}@{n}")).collect();
         if !ui.confirm(

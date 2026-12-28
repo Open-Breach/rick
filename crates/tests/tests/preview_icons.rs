@@ -20,6 +20,8 @@ use tests::local;
 use types::{CancelToken, Entry};
 use ui_egui::{EguiHost, Intent, RickUi};
 
+use crate::boundary::library;
+
 /// The plugin's library stem and extension id.
 const STEM: &str = "ext_preview_icons";
 const ID: &str = "preview-icons";
@@ -31,28 +33,9 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// The directory the test binary runs from, where cargo puts every
-/// dependency's `cdylib` under its plain name.
-fn deps_dir() -> PathBuf {
-    let exe = std::env::current_exe().unwrap_or_else(|e| panic!("{e}"));
-    exe.parent()
-        .unwrap_or_else(|| panic!("no parent of {}", exe.display()))
-        .to_owned()
-}
-
-fn library_of(stem: &str) -> PathBuf {
-    let path = deps_dir().join(format!(
-        "{}{stem}{}",
-        std::env::consts::DLL_PREFIX,
-        std::env::consts::DLL_SUFFIX
-    ));
-    assert!(path.is_file(), "not built: {}", path.display());
-    path
-}
-
 /// The manifest the bundler would write for the plugin.
 fn manifest() -> PluginToml {
-    let mut toml = plugins_native::describe(&library_of(STEM)).unwrap_or_else(|e| panic!("{e}"));
+    let mut toml = plugins_native::describe(library(STEM)).unwrap_or_else(|e| panic!("{e}"));
     toml.library = Library::for_crate(STEM);
     toml
 }
@@ -67,7 +50,7 @@ fn install(plugins_dir: &Path) -> PluginToml {
         .library
         .for_os(std::env::consts::OS)
         .unwrap_or_else(|| panic!("no library name for this OS"));
-    fs::copy(library_of(STEM), dir.join(file)).unwrap_or_else(|e| panic!("{e}"));
+    fs::copy(library(STEM), dir.join(file)).unwrap_or_else(|e| panic!("{e}"));
     toml
 }
 
@@ -105,6 +88,7 @@ fn the_icons_plugin_loads_through_the_host_and_claims_the_fixtures_by_sniff() {
         platform: None,
         prompts: None,
         settings: None,
+        trusted: None,
     });
     let row = host
         .plugins()
@@ -258,11 +242,14 @@ fn with_the_plugin_disabled_an_ico_shows_the_card_that_says_plugin_available() {
     harness.state_mut().app_mut().set_plugins(vec![app::Plugin {
         id: toml.id.clone(),
         name: toml.name.clone(),
+        icon: toml.icon.clone(),
         version: toml.version.clone(),
         points: ext::Points::PREVIEWER,
         previews: toml.previews.clone(),
         markers: Vec::new(),
         connections: Vec::new(),
+        unknown_kinds: Vec::new(),
+        permissions: Vec::new(),
         status: app::PluginStatus::Disabled,
         path: dir.path().join("plugins").join(&toml.id),
         description: String::new(),

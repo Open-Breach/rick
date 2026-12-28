@@ -1,7 +1,7 @@
 [package]
 name = "ext-preview-3d"
-version.workspace = true
-description = "Rick preview plugin for 3D models: STL, OBJ and 3MF meshes rendered through wgpu as a shaded solid over a ground grid, orbited, zoomed and reset by the pointer."
+version = "0.7.0"
+description = "Rick preview plugin for 3D models: STL, OBJ, 3MF and STEP models rendered through wgpu as a shaded solid over a ground grid, orbited, zoomed and reset by the pointer."
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -16,7 +16,15 @@ separate = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+# The plugin behind the C interface (specs/plugin-boundary.md), as it is
+# shipped: `cargo xtask` builds it with this. Every plugin exports the same
+# name then, so no two of them go into one binary.
+[features]
+default = []
+boundary = ["dep:plugin-sdk"]
+
 [dependencies]
+plugin-sdk = { workspace = true, optional = true }
 types = { workspace = true }
 ext = { workspace = true }
 stl_io = { workspace = true }
@@ -27,14 +35,18 @@ zip = { workspace = true }
 # workspace.
 flate2 = { workspace = true }
 roxmltree = { workspace = true }
-wgpu = { workspace = true }
+encoding_rs = { workspace = true }
+oxideav-step = { workspace = true }
+oxideav-ifc = { workspace = true }
+# With `gles` it draws on a machine that has OpenGL and no Vulkan.
+wgpu = { workspace = true, features = ["gles"] }
 bytemuck = { workspace = true }
 pollster = { workspace = true }
-toml = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+sys = { workspace = true }
 runtime = { workspace = true }
 vfs-local = { workspace = true }
 platform = { workspace = true }

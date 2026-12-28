@@ -1,6 +1,6 @@
 [package]
 name = "ext-action-compress"
-version.workspace = true
+version = "0.7.0"
 description = "Rick's compress and extract actions: zip, tar.gz, tar.zst, 7z and more next to the selection; extract here, into a folder named after the archive or to a chosen folder; as a plugin."
 edition.workspace = true
 license.workspace = true
@@ -11,9 +11,18 @@ repository.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = []
+# The plugin behind the C interface (specs/plugin-boundary.md), as it is
+# shipped: `cargo xtask` builds it with this. Every plugin exports the same
+# name then, so no two of them go into one binary.
+boundary = ["dep:plugin-sdk"]
+
 [dependencies]
+plugin-sdk = { workspace = true, optional = true }
 types = { workspace = true }
 ext = { workspace = true }
+sys = { workspace = true }
 # The archive writers and the one-pass extractor live with the archive
 # provider, so the zip, tar and 7z code exists once (QUESTIONS.md 127).
 ext-vfs-archive = { workspace = true }

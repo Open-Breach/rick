@@ -3,19 +3,23 @@
 //! `cargo xtask bundle` writes the file from the extension's [`Manifest`],
 //! the crate's version, the version of Rick and the toolchain of the build;
 //! nobody maintains it by hand (QUESTIONS.md 83). The host reads it before
-//! touching the library, so a plugin whose `rick`, `api_version`,
-//! `toolchain` or `platforms` do not fit is refused without being loaded.
+//! touching the library, so a plugin whose protocols or `platforms` do not
+//! fit is refused without being loaded.
 //!
 //! ```toml
 //! id = "git"
 //! name = "Git"
 //! description = "Shows Git status badges and adds the Git actions."
+//! icon = "GIT_BRANCH"
 //! version = "0.5.0"
-//! api_version = 26
+//! api_version = 30
+//! protocol = 2
+//! protocol_min = 1
 //! points = ["decorator", "action"]
 //! platforms = ["linux", "macos", "windows"]
 //! previews = []
 //! markers = [".git"]
+//! permissions = ["filesystem", "network", "programs"]
 //! rick = "0.5.0"
 //! toolchain = "rustc 1.97.0 (2d8144b78 2026-07-07)"
 //!
@@ -39,22 +43,48 @@
 //! `previews`, `markers` and `connections` are the plugin's triggers: what
 //! Rick can know about a plugin without having it
 //! (specs/plugin-distribution.md §5). A plugin that adds a kind of
-//! connection to *Add…* in the side panel carries one `[[connections]]`
-//! table per kind, the section and the title:
+//! connection to *Connect…* in the side panel carries one
+//! `[[connections]]` table per kind, the provider, the section and the title:
 //!
 //! ```toml
 //! [[connections]]
+//! provider = "s3"
 //! section = "cloud"
 //! title = "S3"
 //! ```
+//!
+//! `permissions` is what the plugin says it uses, which the user is told
+//! before a plugin of others is loaded; nothing enforces it
+//! (specs/system-integration.md §9).
+//!
+//! After them come the `[[contributions]]`: everything the plugin adds to
+//! Rick, with what the UI shows of it ([`crate::contributions`]). The
+//! triggers stay beside them, since a plugin list of the registry carries
+//! them for plugins nobody has yet.
+//!
+//! `protocol`, the protocol of the C interface the plugin was built with
+//! (specs/plugin-boundary.md §8), and `protocol_min`, the oldest it works
+//! with, decide whether it loads. `api_version`, `rick` and `toolchain` are
+//! information. A file without a `protocol` is of a plugin from before the
+//! interface, which no Rick loads any more but the one of its `rick`.
+//!
+//! A key this host does not know is passed over, so the file of a newer
+//! plugin can be read and its row say why it does not load
+//! (specs/plugin-boundary.md §7).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use ext::{CommandSpec, ConnectionSpec, Manifest, Platforms, Points};
+use ext::{CommandSpec, ConnectionSpec, Manifest, Platforms, Points, Registry};
 use serde::{Deserialize, Serialize};
+
+use crate::contributions::{self, Contribution};
 
 /// The file's name inside a plugin's directory.
 pub const MANIFEST_FILE: &str = "plugin.toml";
+
+/// The folder beside it with the plugin's translation files.
+pub const LOCALES_DIR: &str = "locales";
 
 /// Why a manifest file could not be read, written or understood.
 #[derive(Debug, thiserror::Error)]
@@ -77,23 +107,20 @@ pub enum ManifestError {
         #[source]
         source: std::io::Error,
     },
-    /// `points` names something that is not an extension point.
-    #[error("{MANIFEST_FILE}: unknown extension point `{0}`")]
-    UnknownPoint(String),
-    /// `platforms` names something that is not a platform.
-    #[error("{MANIFEST_FILE}: unknown platform `{0}`")]
-    UnknownPlatform(String),
 }
 
-/// The library's file name on each platform.
+/// The library's file name on each platform; a plugin that does not run on
+/// one may leave it out.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Library {
     /// On Linux: `libext_git.so`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub linux: String,
     /// On macOS: `libext_git.dylib`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub macos: String,
     /// On Windows: `ext_git.dll`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub windows: String,
 }
 
@@ -111,22 +138,22 @@ impl Library {
     }
 
     /// The name for the operating system `os`, as `std::env::consts::OS`
-    /// spells it; `None` for any other.
+    /// spells it; `None` for any other, and for one it does not name.
     #[must_use]
     pub fn for_os(&self, os: &str) -> Option<&str> {
-        match os {
-            "linux" => Some(&self.linux),
-            "macos" => Some(&self.macos),
-            "windows" => Some(&self.windows),
-            _ => None,
-        }
+        let name = match os {
+            "linux" => &self.linux,
+            "macos" => &self.macos,
+            "windows" => &self.windows,
+            _ => return None,
+        };
+        (!name.is_empty()).then_some(name.as_str())
     }
 }
 
 /// A subcommand of the `rick` command line the plugin provides: one
 /// `[[commands]]` table, from the manifest's [`CommandSpec`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct CommandToml {
     /// The subcommand, as typed after `rick`.
     pub name: String,
@@ -143,20 +170,25 @@ impl From<&CommandSpec> for CommandToml {
     }
 }
 
-/// A kind of connection the plugin adds to *Add…* in the side panel: one
-/// `[[connections]]` table, from the manifest's [`ConnectionSpec`].
+/// A kind of connection the plugin adds to *Connect…* in the side panel:
+/// one `[[connections]]` table, from the manifest's [`ConnectionSpec`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ConnectionToml {
+    /// The id of the provider the connections belong to: `s3`. Absent in
+    /// a manifest written before API 27.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub provider: String,
     /// The side panel's section, by name: `network` or `cloud`.
     pub section: String,
-    /// The title of the kind of connection, as its *Add…* entry reads.
+    /// The title of the kind of connection, as its entry in the menu
+    /// reads.
     pub title: String,
 }
 
 impl From<&ConnectionSpec> for ConnectionToml {
     fn from(spec: &ConnectionSpec) -> Self {
         Self {
+            provider: spec.provider.0.to_owned(),
             section: spec.section.name().to_owned(),
             title: spec.title.to_owned(),
         }
@@ -167,7 +199,6 @@ impl From<&ConnectionSpec> for ConnectionToml {
 /// it without loading the library, plus the facts of the build the library
 /// came from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct PluginToml {
     /// The extension id, also the plugin's directory name.
     pub id: String,
@@ -178,10 +209,25 @@ pub struct PluginToml {
     /// before API 18.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
+    /// The icon beside the plugin's name, by its name in the Phosphor set.
+    /// Absent for a plugin that names none, and in a manifest written
+    /// before API 27.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub icon: String,
     /// The crate's version, from its `Cargo.toml`.
     pub version: String,
-    /// The extension API version the library was built against.
+    /// The extension API version the library was built against, as
+    /// information. It may be left out; 0 then, which no Rick had.
+    #[serde(default)]
     pub api_version: u32,
+    /// The protocol of the C interface the plugin was built with
+    /// (specs/plugin-boundary.md §8). Absent for a plugin from before it,
+    /// which this host does not load.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<u32>,
+    /// The oldest protocol it can work with; `protocol` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol_min: Option<u32>,
     /// The extension points it fills, by name.
     pub points: Vec<String>,
     /// The platforms it runs on, by name.
@@ -196,17 +242,23 @@ pub struct PluginToml {
     /// a manifest written before API 23.
     #[serde(default)]
     pub markers: Vec<String>,
-    /// The version of Rick the plugin was built with: a plugin loads in
-    /// that release and in no other (specs/plugin-distribution.md §3).
-    /// Absent in a manifest written before the field existed, which the
-    /// host refuses as built for an unknown Rick.
+    /// What the plugin says it uses, by the names of `ext::permission` or
+    /// its own (specs/system-integration.md §9). Absent in a manifest
+    /// written before API 30.
+    #[serde(default)]
+    pub permissions: Vec<String>,
+    /// The version of Rick the plugin was built with, as information, and
+    /// what the refusal of a plugin without a `protocol` names. Absent in a
+    /// manifest written before the field existed.
     #[serde(default)]
     pub rick: String,
     /// The exact `rustc -V` line of the compiler that built the library.
+    /// Absent as `api_version` may be.
+    #[serde(default)]
     pub toolchain: String,
     /// The library's file name per platform.
     pub library: Library,
-    /// The kinds of connection the plugin adds to *Add…* in the side
+    /// The kinds of connection the plugin adds to *Connect…* in the side
     /// panel, as `[[connections]]` tables after the library. Absent in a
     /// manifest written before API 23.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -217,20 +269,36 @@ pub struct PluginToml {
     /// before API 15.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<CommandToml>,
+    /// Everything the plugin contributes, with what the UI shows of it, as
+    /// `[[contributions]]` tables ([`contributions`]). Absent in a manifest
+    /// written before API 27.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contributions: Vec<Contribution>,
 }
 
 impl PluginToml {
-    /// The file for a library whose entry point registered `manifest`,
+    /// The file for a library whose plugin registered `manifest` and what
+    /// `registry` holds and speaks `protocols`, the newest and the oldest,
     /// built from the crate `crate_name` for the Rick release `rick` with
     /// `toolchain`.
     #[must_use]
-    pub fn describe(manifest: &Manifest, crate_name: &str, rick: &str, toolchain: &str) -> Self {
+    pub fn describe(
+        manifest: &Manifest,
+        registry: &Registry,
+        protocols: (u32, u32),
+        crate_name: &str,
+        rick: &str,
+        toolchain: &str,
+    ) -> Self {
         Self {
             id: manifest.id.0.to_owned(),
             name: manifest.name.to_owned(),
             description: manifest.description.to_owned(),
+            icon: manifest.icon.to_owned(),
             version: manifest.version.to_string(),
             api_version: manifest.api_version,
+            protocol: Some(protocols.0),
+            protocol_min: Some(protocols.1),
             points: manifest
                 .points
                 .names()
@@ -245,6 +313,11 @@ impl PluginToml {
                 .collect(),
             previews: manifest.previews.iter().map(|n| (*n).to_owned()).collect(),
             markers: manifest.markers.iter().map(|n| (*n).to_owned()).collect(),
+            permissions: manifest
+                .permissions
+                .iter()
+                .map(|n| (*n).to_owned())
+                .collect(),
             rick: rick.to_owned(),
             toolchain: toolchain.to_owned(),
             library: Library::for_crate(crate_name),
@@ -254,7 +327,15 @@ impl PluginToml {
                 .map(ConnectionToml::from)
                 .collect(),
             commands: manifest.commands.iter().map(CommandToml::from).collect(),
+            contributions: contributions::of(manifest, registry),
         }
+    }
+
+    /// The protocol the plugin was built with and the oldest it works with;
+    /// `None` for one from before the C interface.
+    #[must_use]
+    pub fn protocols(&self) -> Option<(u32, u32)> {
+        range(self.protocol, self.protocol_min)
     }
 
     /// Reads `path`.
@@ -295,33 +376,66 @@ impl PluginToml {
         std::fs::write(path, text).map_err(write)
     }
 
-    /// The points, parsed.
-    ///
-    /// # Errors
-    ///
-    /// [`ManifestError::UnknownPoint`] for a name that is not a point.
-    pub fn points(&self) -> Result<Points, ManifestError> {
-        self.points.iter().try_fold(Points::empty(), |acc, name| {
-            Points::named(name)
-                .map(|point| acc | point)
-                .ok_or_else(|| ManifestError::UnknownPoint(name.clone()))
-        })
+    /// The kinds of contribution this host does not know, each named once, in
+    /// the file's order. A table of a known kind that it cannot read is none
+    /// of them.
+    #[must_use]
+    pub fn unknown_kinds(&self) -> Vec<String> {
+        let mut kinds = Vec::new();
+        for contribution in &self.contributions {
+            if let Contribution::Unknown { kind } = contribution
+                && !ext::CONTRIBUTION_KINDS.contains(&kind.as_str())
+                && !kinds.contains(kind)
+            {
+                kinds.push(kind.clone());
+            }
+        }
+        kinds
     }
 
-    /// The platforms, parsed.
-    ///
-    /// # Errors
-    ///
-    /// [`ManifestError::UnknownPlatform`] for a name that is not a platform.
-    pub fn platforms(&self) -> Result<Platforms, ManifestError> {
-        self.platforms
+    /// The points this host knows.
+    #[must_use]
+    pub fn known_points(&self) -> Points {
+        self.points
             .iter()
-            .try_fold(Platforms::empty(), |acc, name| {
-                Platforms::named(name)
-                    .map(|platform| acc | platform)
-                    .ok_or_else(|| ManifestError::UnknownPlatform(name.clone()))
-            })
+            .filter_map(|n| Points::named(n))
+            .collect()
     }
+
+    /// The platforms this host knows.
+    #[must_use]
+    pub fn known_platforms(&self) -> Platforms {
+        let known = self.platforms.iter();
+        known.filter_map(|n| Platforms::named(n)).collect()
+    }
+}
+
+/// Writes a plugin's translation files into `<dir>/locales`, one
+/// `<language>.ftl` each, `dir` being the folder its manifest is in: the
+/// texts of the labels the manifest gives as keys.
+///
+/// # Errors
+///
+/// The I/O error, with the file.
+pub fn write_translations(dir: &Path, files: &[(&str, &str)]) -> Result<(), ManifestError> {
+    let locales = dir.join(LOCALES_DIR);
+    // Two sources of one language are one file, the later one last, as the
+    // lookup takes them.
+    let mut languages: BTreeMap<&str, String> = BTreeMap::new();
+    for (language, source) in files {
+        let text = languages.entry(language).or_default();
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(source);
+    }
+    for (language, text) in languages {
+        let path = locales.join(format!("{language}.ftl"));
+        std::fs::create_dir_all(&locales)
+            .and_then(|()| std::fs::write(&path, text))
+            .map_err(|source| ManifestError::Write { path, source })?;
+    }
+    Ok(())
 }
 
 /// The text of the manifest file at `path`.
@@ -349,6 +463,10 @@ pub(crate) struct Head {
     /// does not say.
     #[serde(default)]
     pub rick: String,
+    /// As in the whole file.
+    pub protocol: Option<u32>,
+    /// As in the whole file.
+    pub protocol_min: Option<u32>,
     /// The extension id.
     pub id: Option<String>,
     /// The human-readable name.
@@ -357,6 +475,9 @@ pub(crate) struct Head {
     /// What the plugin does.
     #[serde(default)]
     pub description: String,
+    /// The icon's name.
+    #[serde(default)]
+    pub icon: String,
     /// The plugin's version.
     #[serde(default)]
     pub version: String,
@@ -368,13 +489,46 @@ impl Head {
     pub fn parse(text: &str) -> Option<Self> {
         toml::from_str(text).ok()
     }
+
+    /// As [`PluginToml::protocols`].
+    pub fn protocols(&self) -> Option<(u32, u32)> {
+        range(self.protocol, self.protocol_min)
+    }
+}
+
+/// The newest protocol a plugin speaks and the oldest it works with; only
+/// the newest when the file names no other.
+fn range(protocol: Option<u32>, protocol_min: Option<u32>) -> Option<(u32, u32)> {
+    let protocol = protocol?;
+    Some((protocol, protocol_min.unwrap_or(protocol)))
+}
+
+/// Why a plugin does not load in this Rick, whatever else its file says: it
+/// speaks no protocol this Rick does, or none at all, and `rick` is the
+/// release it was built with.
+pub(crate) fn misfit(rick: &str, protocols: Option<(u32, u32)>) -> Option<String> {
+    match protocols {
+        Some((protocol, oldest)) => crate::boundary::misfit(protocol, oldest).map(str::to_owned),
+        None => Some(built_for(rick)),
+    }
+}
+
+/// The reason a plugin from before the C interface is refused with, as the
+/// plugins table and the Extensions dialogue show it; `rick` is what its
+/// manifest names, empty when it names none.
+fn built_for(rick: &str) -> String {
+    if rick.is_empty() {
+        "Built for an unknown Rick".to_owned()
+    } else {
+        format!("Built for Rick {rick}")
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use ext::{API_VERSION, Capabilities, ConnectionSection, Version};
-    use types::ExtId;
+    use types::{ExtId, ProviderId};
 
     #[test]
     fn describe_round_trips_through_the_file() {
@@ -382,6 +536,7 @@ mod tests {
             id: ExtId("git"),
             name: "Git",
             description: "",
+            icon: "GIT_BRANCH",
             version: Version::parse("0.2.0-dev").unwrap_or_else(|e| panic!("{e}")),
             api_version: API_VERSION,
             requires: Capabilities::empty(),
@@ -389,7 +544,9 @@ mod tests {
             platforms: Platforms::ALL,
             previews: &["pdf", "tar.gz"],
             markers: &[".git"],
+            permissions: &[],
             connections: &[ConnectionSpec {
+                provider: ProviderId("s3"),
                 section: ConnectionSection::Cloud,
                 title: "Amazon S3",
             }],
@@ -400,16 +557,20 @@ mod tests {
         };
         let toml = PluginToml::describe(
             &manifest,
+            &Registry::new(),
+            (2, 1),
             "ext-git",
             "0.5.0",
             "rustc 1.97.0 (abc 2026-07-07)",
         );
         assert_eq!(toml.previews, ["pdf", "tar.gz"]);
         assert_eq!(toml.rick, "0.5.0");
+        assert_eq!(toml.icon, "GIT_BRANCH");
         assert_eq!(toml.markers, [".git"]);
         assert_eq!(
             toml.connections,
             [ConnectionToml {
+                provider: "s3".to_owned(),
                 section: "cloud".to_owned(),
                 title: "Amazon S3".to_owned()
             }]
@@ -425,8 +586,9 @@ mod tests {
         assert_eq!(toml.library.macos, "libext_git.dylib");
         assert_eq!(toml.library.windows, "ext_git.dll");
         assert_eq!(toml.points, ["decorator", "action"]);
-        assert_eq!(toml.points().unwrap_or_default(), manifest.points);
-        assert_eq!(toml.platforms().unwrap_or_default(), Platforms::ALL);
+        assert_eq!(toml.known_points(), manifest.points);
+        assert_eq!(toml.known_platforms(), Platforms::ALL);
+        assert_eq!(toml.protocols(), Some((2, 1)));
 
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
         let path = dir.path().join("git").join(MANIFEST_FILE);
@@ -434,10 +596,17 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{e}"));
         assert!(text.starts_with("id = \"git\"\n"), "{text}");
         assert!(text.contains("\nrick = \"0.5.0\"\n"), "{text}");
+        assert!(
+            text.contains("\nprotocol = 2\nprotocol_min = 1\n"),
+            "{text}"
+        );
+        assert!(text.contains("\nicon = \"GIT_BRANCH\"\n"), "{text}");
         assert!(text.contains("\nmarkers = [\".git\"]\n"), "{text}");
         assert!(text.contains("\n[library]\n"), "{text}");
         assert!(
-            text.contains("\n[[connections]]\nsection = \"cloud\"\ntitle = \"Amazon S3\"\n"),
+            text.contains(
+                "\n[[connections]]\nprovider = \"s3\"\nsection = \"cloud\"\ntitle = \"Amazon S3\"\n"
+            ),
             "{text}"
         );
         assert!(
@@ -448,6 +617,24 @@ mod tests {
             PluginToml::read(&path).unwrap_or_else(|e| panic!("{e}")),
             toml
         );
+    }
+
+    #[test]
+    fn the_translations_lie_beside_the_file_one_per_language() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        write_translations(dir.path(), &[]).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!dir.path().join(LOCALES_DIR).exists(), "none, no folder");
+        write_translations(
+            dir.path(),
+            &[("en", "a = A"), ("de", "a = Ä\n"), ("en", "b = B\n")],
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let read = |name: &str| {
+            std::fs::read_to_string(dir.path().join(LOCALES_DIR).join(name))
+                .unwrap_or_else(|e| panic!("{e}"))
+        };
+        assert_eq!(read("en.ftl"), "a = A\nb = B\n");
+        assert_eq!(read("de.ftl"), "a = Ä\n");
     }
 
     #[test]
@@ -479,9 +666,56 @@ mod tests {
             parsed.markers.is_empty() && parsed.connections.is_empty(),
             "an older manifest names no markers and no connections"
         );
-        assert!(matches!(parsed.points(), Err(ManifestError::UnknownPoint(p)) if p == "wizard"));
+        assert!(
+            parsed.contributions.is_empty() && parsed.unknown_kinds().is_empty(),
+            "an older manifest lists no contributions"
+        );
+        assert_eq!(parsed.known_points(), Points::empty());
+        assert_eq!(parsed.protocols(), None, "an older manifest names none");
         assert_eq!(parsed.library.for_os("macos"), Some("b"));
         assert_eq!(parsed.library.for_os("plan9"), None);
+    }
+
+    #[test]
+    fn a_plugin_with_a_protocol_may_leave_out_what_does_not_decide() {
+        let text = "id = \"x\"\nname = \"x\"\nversion = \"1.0.0\"\nprotocol = 1\n\
+                    points = [\"action\"]\nplatforms = [\"linux\"]\n\
+                    [library]\nlinux = \"libx.so\"\n";
+        let parsed = PluginToml::parse(text).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(parsed.protocols(), Some((1, 1)));
+        assert_eq!((parsed.api_version, &*parsed.toolchain), (0, ""));
+        assert_eq!(parsed.library.for_os("linux"), Some("libx.so"));
+        assert_eq!(parsed.library.for_os("windows"), None);
+    }
+
+    #[test]
+    fn a_key_this_host_does_not_know_is_passed_over() {
+        let text = "id = \"git\"\nname = \"Git\"\nversion = \"9.0.0\"\napi_version = 99\n\
+                    points = []\nplatforms = [\"linux\"]\nrick = \"9.0.0\"\ntoolchain = \"t\"\n\
+                    holograms = true\n\
+                    [library]\nlinux = \"a\"\nmacos = \"b\"\nwindows = \"c\"\nplan9 = \"d\"\n\
+                    [[connections]]\nsection = \"cloud\"\ntitle = \"S3\"\ncolour = \"red\"\n\
+                    [[commands]]\nname = \"git\"\nhelp = \"Git\"\nalias = \"g\"\n\
+                    [[wormholes]]\nto = \"moon\"\n\
+                    [[contributions]]\nkind = \"widget\"\nedge = \"left\"\n\
+                    [[contributions]]\nkind = \"search-index\"\n\
+                    [[contributions]]\nkind = \"action\"\nid = \"a\"\nlabel = \"a\"\nshortcut = [\"F5\"]\n\
+                    [[contributions]]\nkind = \"widget\"\nedge = \"right\"\n";
+        let toml = PluginToml::parse(text).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(toml.id, "git");
+        assert_eq!(toml.api_version, 99);
+        assert_eq!(toml.icon, "", "an older manifest names no icon");
+        assert_eq!(toml.library.linux, "a");
+        assert_eq!(toml.connections[0].title, "S3");
+        assert_eq!(toml.connections[0].provider, "");
+        assert_eq!(toml.commands[0].name, "git");
+        assert_eq!(toml.contributions.len(), 4);
+        assert_eq!(toml.contributions[1], Contribution::SearchIndex);
+        assert_eq!(
+            toml.unknown_kinds(),
+            ["widget"],
+            "once, and no kind it knows"
+        );
     }
 
     #[test]

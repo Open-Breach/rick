@@ -40,7 +40,7 @@ use crate::copy_button::CopyButton;
 use crate::shell::Request;
 use crate::theme::{self, ICON, TEXT_BODY, TEXT_CAPS, TEXT_SECONDARY};
 use crate::widgets::{self, ButtonKind};
-use crate::{dialog, format, icons};
+use crate::{dialog, format, icons, plugin_text};
 
 /// The dialogue's width.
 const WIDTH: f32 = 840.0;
@@ -174,13 +174,13 @@ impl Kind {
     }
 }
 
-/// A plugin's name as its row shows it: the manifest's, or its id when
-/// the manifest gave none.
-fn name_of(plugin: &Plugin) -> &str {
+/// A plugin's name as its row shows it: its own in the language in use,
+/// or its id when the manifest gave none.
+pub(crate) fn name_of(plugin: &Plugin) -> String {
     if plugin.name.is_empty() {
-        &plugin.id
+        plugin.id.clone()
     } else {
-        &plugin.name
+        plugin_text::name(&plugin.id, &plugin.name)
     }
 }
 
@@ -191,7 +191,13 @@ fn name_of(plugin: &Plugin) -> &str {
 /// gives the plugin's own reason. `None` for a plugin that is in order.
 fn attention(app: &App, plugin: &Plugin) -> Option<String> {
     if let PluginStatus::Refused(reason) = &plugin.status {
-        return Some(t!("extensions-refused", reason = reason.as_str()));
+        return Some(t!(
+            "extensions-refused",
+            reason = plugin_text::refusal(reason)
+        ));
+    }
+    if plugin.status == PluginStatus::Untrusted && enabled(app, plugin) {
+        return Some(t!("extensions-untrusted"));
     }
     app.missing_library(&plugin.id)
         .map(|library| t!("extensions-missing-library", name = library))
@@ -207,14 +213,19 @@ fn enabled(app: &App, plugin: &Plugin) -> bool {
 /// installed or removed in this session, or its switch no longer says what
 /// the host did at start.
 fn waits_for_restart(app: &App, plugin: &Plugin) -> bool {
-    plugin.removed
-        || plugin.status == PluginStatus::Installed
-        || enabled(app, plugin) == (plugin.status == PluginStatus::Disabled)
+    match plugin.status {
+        _ if plugin.removed => true,
+        PluginStatus::Installed => true,
+        // It is not loaded by the next start either.
+        PluginStatus::Untrusted => false,
+        _ => enabled(app, plugin) == (plugin.status == PluginStatus::Disabled),
+    }
 }
 
 /// What the plugin fills its points with: the points in the order of the
 /// kinds, a provider with the schemes of its locations and a previewer
-/// with its file types — *Provider · azure://*.
+/// with its file types — *Provider · azure://* — and after them the kinds
+/// this Rick does not know.
 fn contributes(app: &App, plugin: &Plugin) -> String {
     let mut parts = Vec::new();
     let detail = |name: String, of: String| {
@@ -245,6 +256,9 @@ fn contributes(app: &App, plugin: &Plugin) -> String {
     if plugin.points.contains(Points::DECORATOR) {
         parts.push(t!("extensions-decorator"));
     }
+    for kind in &plugin.unknown_kinds {
+        parts.push(t!("extensions-point-unknown", kind = kind.as_str()));
+    }
     parts.join("; ")
 }
 
@@ -257,7 +271,8 @@ fn status(plugin: &Plugin) -> String {
     match &plugin.status {
         PluginStatus::Loaded => t!("extensions-status-loaded"),
         PluginStatus::Disabled => t!("extensions-status-disabled"),
-        PluginStatus::Refused(reason) => reason.clone(),
+        PluginStatus::Refused(reason) => plugin_text::refusal(reason),
+        PluginStatus::Untrusted => t!("extensions-status-untrusted"),
         PluginStatus::Installed => t!("extensions-status-installed"),
     }
 }
@@ -275,6 +290,8 @@ enum Ask {
     Restart,
     Choose(PathBuf),
     Toggle(String, bool),
+    /// *Allow…* on a plugin that is not allowed yet.
+    Trust(PathBuf),
     Copy(String),
     Settings(String),
     OpenFolder(PathBuf),
@@ -338,9 +355,10 @@ impl ExtensionsDialog {
         let mut listed: Vec<&Plugin> = app
             .plugins()
             .iter()
-            .filter(|plugin| found(name_of(plugin), &plugin.id))
+            .filter(|plugin| found(&name_of(plugin), &plugin.id))
             .collect();
-        listed.sort_by_key(|plugin| (Kind::of(plugin.points), name_of(plugin).to_lowercase()));
+        listed
+            .sort_by_cached_key(|plugin| (Kind::of(plugin.points), name_of(plugin).to_lowercase()));
         let chosen = listed
             .iter()
             .find(|plugin| Some(&plugin.path) == self.chosen.as_ref())
@@ -433,8 +451,8 @@ impl ExtensionsDialog {
 
     /// Does what the frame asked for.
     fn act(&mut self, asked: Option<Ask>, app: &App, requests: &mut Vec<Request>) {
-        let toast = |requests: &mut Vec<Request>, error: &dyn std::fmt::Display| {
-            requests.push(Request::Toast(Level::Error, error.to_string()));
+        let toast = |requests: &mut Vec<Request>, error: &types::Error| {
+            requests.push(Request::Toast(Level::Error, ext::said(error)));
         };
         match asked {
             None => {}
@@ -461,6 +479,9 @@ impl ExtensionsDialog {
             }
             Some(Ask::Restart) => requests.push(Request::Restart),
             Some(Ask::Choose(path)) => self.chosen = Some(path),
+            Some(Ask::Trust(path)) => {
+                requests.push(Request::Command(Command::AskAboutPlugin(path)));
+            }
             Some(Ask::Toggle(id, enabled)) => {
                 requests.push(Request::Command(Command::Settings(
                     SettingsChange::Plugin { id, enabled },
@@ -506,7 +527,7 @@ impl ExtensionsDialog {
         }
         let platform = Arc::clone(app.platform());
         let title = t!("extensions-install-title");
-        let filters = [app::plugins::PACKAGE_FILTER];
+        let filters = [app::plugins::package_filter()];
         let (tx, rx) = runtime::oneshot::channel();
         runtime::handle().spawn(async move {
             let _ = tx.send(platform.pick_files(&title, &filters).await);
@@ -636,6 +657,7 @@ impl ExtensionsDialog {
                     }
                 }
                 ui.add_space(8.0);
+                crate::focus::reveal(ui);
             });
     }
 }
@@ -1011,7 +1033,7 @@ fn chip_width(ui: &egui::Ui, text: &str) -> f32 {
     ui.painter()
         .layout_no_wrap(
             text.to_owned(),
-            FontId::proportional(TEXT_CAPS),
+            crate::fonts::medium(TEXT_CAPS),
             egui::Color32::PLACEHOLDER,
         )
         .size()
@@ -1019,13 +1041,13 @@ fn chip_width(ui: &egui::Ui, text: &str) -> f32 {
         + 14.0
 }
 
-/// A small chip: `text` in 11 px `text/secondary` on `bg/subtle`, at
+/// A small chip: `text` in 11 px medium `text/secondary` on `bg/subtle`, at
 /// `left`, centred on `y`. Returns its right edge.
 fn chip(ui: &mut egui::Ui, left: f32, y: f32, text: &str) -> f32 {
     let scheme = theme::scheme(ui);
     let galley = ui.painter().layout_no_wrap(
         text.to_owned(),
-        FontId::proportional(TEXT_CAPS),
+        crate::fonts::medium(TEXT_CAPS),
         scheme.text_secondary,
     );
     let rect = Rect::from_min_size(pos2(left, y - 8.5), vec2(galley.size().x + 14.0, 17.0));
@@ -1098,7 +1120,7 @@ fn row(
         ui.painter().rect_filled(inner, radius, scheme.bg_subtle);
     }
     response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, chosen, name.to_owned())
+        egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, chosen, name.clone())
     });
     if response.clicked() {
         *asked = Some(Ask::Choose(plugin.path.clone()));
@@ -1116,7 +1138,7 @@ fn row(
     ui.painter().text(
         pos2(inner.left() + 10.0 + ICON / 2.0, inner.center().y),
         Align2::CENTER_CENTER,
-        icons::for_plugin(&plugin.id),
+        icons::declared(&plugin.icon),
         FontId::proportional(ICON),
         icon,
     );
@@ -1149,7 +1171,7 @@ fn row(
     let left = inner.left() + 36.0;
     let galley = widgets::elided(
         ui,
-        name,
+        &name,
         FontId::proportional(TEXT_BODY),
         text,
         right - left,
@@ -1242,7 +1264,7 @@ fn available_row(
     ui.painter().text(
         pos2(inner.left() + 10.0 + ICON / 2.0, inner.center().y),
         Align2::CENTER_CENTER,
-        icons::for_plugin(&plugin.id),
+        icons::declared(&plugin.icon),
         FontId::proportional(ICON),
         scheme.icon_default,
     );
@@ -1297,7 +1319,12 @@ fn offers(plugin: &Available) -> String {
     if plugin.points.contains(Points::PROVIDER) {
         parts.push(detail(
             t!("extensions-provider"),
-            plugin.connections.join(", "),
+            plugin
+                .connections
+                .iter()
+                .map(|title| plugin_text::connection(&plugin.id, title))
+                .collect::<Vec<_>>()
+                .join(", "),
         ));
     }
     if plugin.points.contains(Points::PREVIEWER) {
@@ -1376,6 +1403,7 @@ fn available_details(
                 ]),
             }
             info_rows(ui, &rows, asked);
+            crate::focus::reveal(ui);
         });
 }
 
@@ -1419,7 +1447,7 @@ fn available_head(ui: &mut egui::Ui, plugin: &Available, install: bool, asked: &
     ui.painter().text(
         tile.center(),
         Align2::CENTER_CENTER,
-        icons::for_plugin(&plugin.id),
+        icons::declared(&plugin.icon),
         FontId::proportional(26.0),
         scheme.icon_default,
     );
@@ -1454,7 +1482,7 @@ fn available_head(ui: &mut egui::Ui, plugin: &Available, install: bool, asked: &
         ui,
         pos2(left, band.top() + 14.0),
         &plugin.name,
-        FontId::proportional(15.0),
+        crate::fonts::medium(15.0),
         scheme.text_primary,
         right - left,
     );
@@ -1507,10 +1535,11 @@ fn details(
             ui.spacing_mut().item_spacing = vec2(0.0, GAP);
             ui.set_width(above.width());
             head(ui, app, plugin, asked);
-            if !plugin.description.is_empty() {
+            let description = plugin_text::description(&plugin.id, &plugin.description);
+            if !description.is_empty() {
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new(&plugin.description)
+                        egui::RichText::new(description)
                             .size(TEXT_BODY)
                             .line_height(Some(19.0))
                             .color(scheme.text_primary),
@@ -1526,6 +1555,7 @@ fn details(
             }
             update_or_attention(ui, app, plugin, update, asked);
             info_card(ui, app, plugin, asked);
+            crate::focus::reveal(ui);
         });
 }
 
@@ -1539,7 +1569,7 @@ fn head(ui: &mut egui::Ui, app: &App, plugin: &Plugin, asked: &mut Option<Ask>) 
     ui.painter().text(
         tile.center(),
         Align2::CENTER_CENTER,
-        icons::for_plugin(&plugin.id),
+        icons::declared(&plugin.icon),
         FontId::proportional(26.0),
         scheme.icon_default,
     );
@@ -1548,8 +1578,8 @@ fn head(ui: &mut egui::Ui, app: &App, plugin: &Plugin, asked: &mut Option<Ask>) 
     widgets::line(
         ui,
         pos2(left, band.top() + 14.0),
-        name_of(plugin),
-        FontId::proportional(15.0),
+        &name_of(plugin),
+        crate::fonts::medium(15.0),
         scheme.text_primary,
         right - left,
     );
@@ -1593,10 +1623,11 @@ fn head(ui: &mut egui::Ui, app: &App, plugin: &Plugin, asked: &mut Option<Ask>) 
 }
 
 /// The card over the info card. A plugin with an update gets the update's:
-/// the host's reason as it stands, *Built for Rick 0.5.0*, with
+/// the host's reason alone, *Built for an older Rick*, with
 /// **Update** — or, for a plugin that is loaded, the version that is
 /// there to have. Any other plugin that needs attention gets the
-/// attention card.
+/// attention card, and one that waits to be allowed gets it over its
+/// update's.
 fn update_or_attention(
     ui: &mut egui::Ui,
     app: &App,
@@ -1604,14 +1635,28 @@ fn update_or_attention(
     update: Option<&Update>,
     asked: &mut Option<Ask>,
 ) {
-    let Some(update) = update else {
-        if let Some(text) = attention(app, plugin) {
-            attention_card(ui, &t!("extensions-needs-attention"), &text, None);
+    let untrusted = plugin.status == PluginStatus::Untrusted;
+    if (update.is_none() || untrusted)
+        && let Some(text) = attention(app, plugin)
+    {
+        let title = t!("extensions-needs-attention");
+        let allow = t!("extensions-allow");
+        let button = untrusted.then_some((icons::FAILED, allow.as_str(), true));
+        if attention_card(ui, &title, &text, button) {
+            *asked = Some(Ask::Trust(plugin.path.clone()));
         }
+        if update.is_some() {
+            ui.add_space(8.0);
+        }
+    }
+    let Some(update) = update else {
         return;
     };
     let (title, text) = match &plugin.status {
-        PluginStatus::Refused(reason) => (t!("extensions-needs-attention"), reason.clone()),
+        PluginStatus::Refused(reason) => (
+            t!("extensions-needs-attention"),
+            plugin_text::refusal(reason),
+        ),
         _ => (
             t!("extensions-update-available"),
             t!(
@@ -1625,20 +1670,26 @@ fn update_or_attention(
     } else {
         t!("extensions-update")
     };
-    if attention_card(ui, &title, &text, Some((&label, !update.updating))) {
+    if attention_card(
+        ui,
+        &title,
+        &text,
+        Some((icons::INSTALL, &label, !update.updating)),
+    ) {
         *asked = Some(Ask::InstallAvailable(update.id.clone()));
     }
 }
 
 /// The attention card: `bg/card` with an amber border, never an amber
 /// fill, the dot, `title` and the reason, and under them the card's
-/// button when it has one, with whether it takes a click. Returns
+/// button when it has one: its icon, its label and whether it takes a
+/// click. Returns
 /// whether the button was clicked.
 fn attention_card(
     ui: &mut egui::Ui,
     title: &str,
     text: &str,
-    button: Option<(&str, bool)>,
+    button: Option<(&str, &str, bool)>,
 ) -> bool {
     let scheme = theme::scheme(ui);
     let mut clicked = false;
@@ -1657,7 +1708,7 @@ fn attention_card(
                 ui.add(
                     egui::Label::new(
                         egui::RichText::new(title)
-                            .size(TEXT_BODY)
+                            .font(crate::fonts::medium(TEXT_BODY))
                             .color(scheme.text_primary),
                     )
                     .selectable(false),
@@ -1673,16 +1724,11 @@ fn attention_card(
                 .wrap()
                 .selectable(false),
             );
-            if let Some((label, enabled)) = button {
+            if let Some((icon, label, enabled)) = button {
                 ui.add_space(2.0);
-                let update = widgets::button_of(
-                    ui,
-                    Some(icons::INSTALL),
-                    label,
-                    ButtonKind::Primary,
-                    enabled,
-                );
-                clicked = update.clicked() && enabled;
+                let button =
+                    widgets::button_of(ui, Some(icon), label, ButtonKind::Primary, enabled);
+                clicked = button.clicked() && enabled;
             }
         });
     clicked
@@ -1733,12 +1779,18 @@ impl InfoRow {
     }
 }
 
-/// The info card: *Contributes*, *Status*, *Location* and, for a plugin
-/// with settings, *Config* — the two paths monospace, every row with a
-/// copy button.
+/// The info card: *Contributes*, *Uses*, *Status*, *Location* and, for a
+/// plugin with settings, *Config* — the two paths monospace, every row with
+/// a copy button — and under it that *Uses* is only what the plugin says,
+/// and for a plugin that did not come from the registry that its interface
+/// to Rick may still change (specs/plugin-boundary.md §8).
 fn info_card(ui: &mut egui::Ui, app: &App, plugin: &Plugin, asked: &mut Option<Ask>) {
     let mut rows = vec![
         InfoRow::text(t!("extensions-contributes"), contributes(app, plugin)),
+        InfoRow::text(
+            t!("extensions-uses"),
+            app::trust::permission_names(&plugin.permissions),
+        ),
         InfoRow::text(t!("extensions-status"), status(plugin)),
         InfoRow::path(
             t!("extensions-location"),
@@ -1754,6 +1806,18 @@ fn info_card(ui: &mut egui::Ui, app: &App, plugin: &Plugin, asked: &mut Option<A
         ));
     }
     info_rows(ui, &rows, asked);
+    let record = app.installed().get(&plugin.path);
+    let listed = record.is_some_and(|entry| entry.source == app::plugins::Origin::Registry);
+    let mut notes = vec![t!("plugin-permissions-note")];
+    if !plugin.built_in && !listed {
+        notes.push(t!("plugin-interface-note"));
+    }
+    for note in notes {
+        let note = egui::RichText::new(note)
+            .size(TEXT_SECONDARY)
+            .color(theme::scheme(ui).text_secondary);
+        ui.add(egui::Label::new(note).wrap().selectable(false));
+    }
 }
 
 /// An info card of `rows`: the label, the value and a copy button each,

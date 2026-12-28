@@ -2,6 +2,11 @@ use super::*;
 use crate::fixtures::{sample, sample_docx, sample_ods, sample_xlsx};
 use types::{Attrs, EntryId, ProviderId};
 
+/// The English messages, for the tests that read a text.
+fn english() {
+    ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
+}
+
 fn entry(name: &str) -> Entry {
     Entry {
         id: EntryId::new(ProviderId("t"), 1),
@@ -64,6 +69,7 @@ fn detects_the_six_kinds_by_name_and_opendocument_by_content() {
 
 #[test]
 fn metadata_comes_from_the_zip() {
+    english();
     let docx = meta::read(&sample_docx("Quarterly report", "Ada", 3), Kind::Docx);
     let row = |m: &Meta, key: &str| {
         m.rows
@@ -108,6 +114,7 @@ fn metadata_comes_from_the_zip() {
 
 #[test]
 fn without_libreoffice_the_document_shows_metadata_and_the_hint() {
+    english();
     let meta = meta::read(&sample_docx("Plan", "Ada", 2), Kind::Docx);
     let lookup = Lookup::default().with_search(Search::SettingOnly);
     let Err(missing) = lookup.find() else {
@@ -204,6 +211,7 @@ fn cache_keys_follow_path_time_and_size() {
 /// and stops at once when cancelled.
 #[test]
 fn converts_through_libreoffice_when_present() {
+    english();
     let require = std::env::var_os("RICK_REQUIRE_LIBREOFFICE").is_some();
     if !available() {
         eprintln!("LibreOffice not available; skipping");
@@ -223,7 +231,7 @@ fn converts_through_libreoffice_when_present() {
     std::fs::write(&path, sample_docx("Report", "Ada", 3)).unwrap_or_else(|e| panic!("{e}"));
     let fake = Arc::new(platform::Fake::new().unwrap_or_else(|e| panic!("{e}")));
     let provider: Arc<dyn Provider> = Arc::new(vfs_local::LocalProvider::new(fake));
-    let loc = Location::new(vfs_local::PROVIDER_ID, platform::paths::from_path(&path));
+    let loc = Location::new(vfs_local::PROVIDER_ID, sys::paths::from_path(&path));
 
     let started = Instant::now();
     let mut doc = runtime::block_on(OfficePreviewer::default().open(
@@ -290,6 +298,7 @@ fn converts_through_libreoffice_when_present() {
 /// fixtures are documents LibreOffice accepts.
 #[test]
 fn every_fixture_converts_to_a_pdf_when_libreoffice_is_present() {
+    english();
     let Some(soffice) = find_soffice() else {
         eprintln!("LibreOffice not available; skipping");
         assert!(
@@ -318,4 +327,50 @@ fn every_fixture_converts_to_a_pdf_when_libreoffice_is_present() {
     let input = dir.path().join("sample.docx");
     let outcome = convert(&soffice, &input, &dir.path().join("x.pdf"), &cancelled);
     assert!(matches!(outcome, Err(Error::Cancelled)), "{outcome:?}");
+}
+
+/// Of two conversions on one profile at once the second ends without a PDF. A
+/// program that does the same stands in for it, a shell script, so the
+/// test runs where there is a shell.
+#[test]
+fn conversions_started_together_take_turns() {
+    if std::env::consts::FAMILY != "unix" {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let program = dir.path().join("soffice");
+    std::fs::write(
+        &program,
+        "#!/bin/sh\n\
+         cd \"$(dirname \"$0\")\"\n\
+         mkdir in-use || exit 1\n\
+         while [ \"$1\" != --outdir ]; do shift; done\n\
+         sleep 0.2\n\
+         echo %PDF- > \"$2/out.pdf\"\n\
+         rmdir in-use\n",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let made = Command::new("chmod")
+        .arg("+x")
+        .arg(&program)
+        .status()
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(made.success());
+    let input = dir.path().join("a.docx");
+    std::fs::write(&input, "x").unwrap_or_else(|e| panic!("{e}"));
+    std::thread::scope(|scope| {
+        let runs: Vec<_> = (0..4)
+            .map(|i| {
+                let pdf = dir.path().join(format!("{i}.pdf"));
+                let (program, input) = (&program, &input);
+                scope.spawn(move || convert(program, input, &pdf, &CancelToken::new()))
+            })
+            .collect();
+        for run in runs {
+            let outcome = run
+                .join()
+                .unwrap_or_else(|_| panic!("a conversion panicked"));
+            assert!(outcome.is_ok(), "{outcome:?}");
+        }
+    });
 }

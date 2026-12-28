@@ -30,18 +30,21 @@ use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant, SystemTime};
 
+use ext::DialogFilter;
 use ext::Text;
-use ext::platform::DialogFilter;
+use ext::i18n::number;
+use ext::t;
 use ext::{
-    API_VERSION, Capabilities, Content, ControlId, ControlValue, Extension, Frame, Icon,
+    API_VERSION, Capabilities, Content, ControlId, ControlValue, Extension, Field, Frame, Icon,
     InfoSection, Manifest, MissingLibrary, Platforms, Points, PreviewControl, PreviewDoc,
-    Previewer, Provider, Registry, RenderRequest, SettingField, SettingKind, SettingValue,
-    SettingsSchema, SettingsStore, TextBlock, TextLayer, Transport, Version, async_trait,
+    Previewer, Provider, Registry, RenderRequest, SettingsSchema, SettingsStore, TextBlock,
+    TextLayer, Value, Version, async_trait,
 };
 use pdfium_render::prelude::Pdfium;
+use sys::process::no_window;
 use types::{CancelToken, Entry, EntryKind, Error, ExtId, Location};
 
 pub use meta::Meta;
@@ -65,6 +68,9 @@ pub const CACHE_FILES: usize = 200;
 /// The setting that holds the path of the LibreOffice program (`soffice`,
 /// or the directory it is in), in `preview-office.toml`.
 pub const SOFFICE_SETTING: &str = "soffice";
+
+/// The program's name, the same in every language.
+const LIBREOFFICE: &str = "LibreOffice";
 
 /// The file name extensions the manifest claims: the six formats.
 const PREVIEWS: &[&str] = &["docx", "xlsx", "pptx", "odt", "ods", "odp"];
@@ -93,6 +99,7 @@ impl OfficePreview {
                 id: ID,
                 name: "Office preview",
                 description: "Previews office documents, Word, Excel, PowerPoint and OpenDocument, by converting them with LibreOffice.",
+                icon: "FILE_DOC",
                 version: Version::parse(env!("CARGO_PKG_VERSION"))
                     .unwrap_or_else(|_| Version::new(0, 0, 0)),
                 api_version: API_VERSION,
@@ -101,6 +108,7 @@ impl OfficePreview {
                 platforms: Platforms::ALL,
                 previews: PREVIEWS,
                 markers: &[],
+                permissions: &[ext::permission::FILESYSTEM, ext::permission::PROGRAMS],
                 connections: &[],
                 commands: &[],
             },
@@ -114,10 +122,13 @@ impl Extension for OfficePreview {
     }
 
     fn register(&self, reg: &mut Registry) -> Result<(), Error> {
-        reg.translations(&[("en", include_str!("../locales/en.ftl"))]);
+        reg.translations(&[
+            ("en", include_str!("../locales/en.ftl")),
+            ("de", include_str!("../locales/de.ftl")),
+        ]);
         reg.settings(settings_schema());
         let settings = reg.settings_store().cloned();
-        let config_dir = reg.platform().map(|platform| platform.config_dir());
+        let config_dir = reg.host().and_then(|host| host.config_dir().ok());
         reg.previewer(Arc::new(OfficePreviewer::new(
             Arc::new(Lookup::new(settings.clone(), config_dir.clone())),
             Arc::new(Binding::new(settings, config_dir)),
@@ -132,17 +143,17 @@ impl Extension for OfficePreview {
 pub fn settings_schema() -> SettingsSchema {
     SettingsSchema {
         ext: ID,
-        fields: vec![SettingField {
-            key: SOFFICE_SETTING,
-            label: Text("preview-office-soffice"),
-            kind: SettingKind::Text {
-                default: String::new(),
-            },
-        }],
+        fields: vec![Field::text(
+            SOFFICE_SETTING,
+            Text("preview-office-soffice"),
+            "",
+            "",
+        )],
     }
 }
 
-ext::plugin!(|| Arc::new(OfficePreview::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(|| Arc::new(OfficePreview::new()) as Arc<dyn Extension>);
 
 /// Previews office documents.
 #[derive(Debug)]
@@ -221,7 +232,7 @@ impl Kind {
             .find(|k| k.extension().eq_ignore_ascii_case(ext))
     }
 
-    /// The name shown in the status bar.
+    /// The format's name in English; [`Self::label`] is the one shown.
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
@@ -234,13 +245,26 @@ impl Kind {
         }
     }
 
-    /// What the kind counts: pages, sheets or slides.
+    /// The name shown in the status bar, in the user's language.
     #[must_use]
-    pub fn unit(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            Self::Docx | Self::Odt => "page",
-            Self::Xlsx | Self::Ods => "sheet",
-            Self::Pptx | Self::Odp => "slide",
+            Self::Docx => t!("preview-office-docx"),
+            Self::Xlsx => t!("preview-office-xlsx"),
+            Self::Pptx => t!("preview-office-pptx"),
+            Self::Odt => t!("preview-office-odt"),
+            Self::Ods => t!("preview-office-ods"),
+            Self::Odp => t!("preview-office-odp"),
+        }
+    }
+
+    /// What the kind counts.
+    #[must_use]
+    pub fn unit(self) -> Unit {
+        match self {
+            Self::Docx | Self::Odt => Unit::Page,
+            Self::Xlsx | Self::Ods => Unit::Sheet,
+            Self::Pptx | Self::Odp => Unit::Slide,
         }
     }
 
@@ -262,6 +286,37 @@ impl Kind {
             Self::Odt => "application/vnd.oasis.opendocument.text",
             Self::Ods => "application/vnd.oasis.opendocument.spreadsheet",
             Self::Odp => "application/vnd.oasis.opendocument.presentation",
+        }
+    }
+}
+
+/// What a document's length is counted in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Unit {
+    /// Of a text, and of every converted document.
+    Page,
+    /// Of a workbook.
+    Sheet,
+    /// Of a presentation.
+    Slide,
+}
+
+impl Unit {
+    /// The row's name in File info: `Pages`.
+    fn label(self) -> String {
+        match self {
+            Self::Page => t!("preview-office-page-count"),
+            Self::Sheet => t!("preview-office-sheet-count"),
+            Self::Slide => t!("preview-office-slide-count"),
+        }
+    }
+
+    /// The count in words: `1 page`, `3 sheets`.
+    fn counted(self, count: usize) -> String {
+        match self {
+            Self::Page => t!("preview-office-pages", count = count),
+            Self::Sheet => t!("preview-office-sheets", count = count),
+            Self::Slide => t!("preview-office-slides", count = count),
         }
     }
 }
@@ -437,7 +492,7 @@ impl Lookup {
     #[must_use]
     pub fn setting(&self) -> Option<PathBuf> {
         match self.settings.as_ref()?.get(ID, SOFFICE_SETTING)? {
-            SettingValue::Text(text) if !text.trim().is_empty() => Some(PathBuf::from(text.trim())),
+            Value::Text(text) if !text.trim().is_empty() => Some(PathBuf::from(text.trim())),
             _ => None,
         }
     }
@@ -512,7 +567,7 @@ impl Lookup {
             && let Err(error) = settings.set(
                 ID,
                 SOFFICE_SETTING,
-                SettingValue::Text(found.display().to_string()),
+                Value::Text(found.display().to_string()),
             )
         {
             tracing::warn!(%error, "the LibreOffice path was not written to the setting");
@@ -527,16 +582,19 @@ impl Lookup {
     #[must_use]
     pub fn missing(&self, detail: &str) -> MissingLibrary {
         MissingLibrary {
-            name: "LibreOffice".to_owned(),
+            name: LIBREOFFICE.to_owned(),
             install: install_hint(),
             setting: (ID, SOFFICE_SETTING),
             filters: vec![DialogFilter {
-                name: "LibreOffice program",
+                name: ext::i18n::label(t!("preview-office-soffice-filter")),
                 extensions: &["exe", ""],
             }],
             detail: format!(
-                "Rick shows office documents by converting them to PDF with LibreOffice \
-                 ({DOWNLOAD_URL}). It was looked for at:\n{detail}"
+                "{}\n{detail}",
+                t!(
+                    "preview-office-what-libreoffice-does",
+                    address = DOWNLOAD_URL
+                )
             ),
         }
     }
@@ -618,23 +676,42 @@ pub enum ConvertError {
 
 impl std::fmt::Display for ConvertError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NotInstalled => write!(f, "LibreOffice is not installed"),
-            Self::TimedOut => write!(
-                f,
-                "LibreOffice took longer than {} s",
-                CONVERT_TIMEOUT.as_secs()
+        f.write_str(&match self {
+            Self::NotInstalled => t!("preview-office-not-installed", name = LIBREOFFICE),
+            Self::TimedOut => t!(
+                "preview-office-timed-out",
+                seconds = CONVERT_TIMEOUT.as_secs()
             ),
-            Self::Failed(output) if output.is_empty() => {
-                write!(f, "LibreOffice did not produce a PDF")
+            Self::Failed(output) if output.is_empty() => t!("preview-office-no-pdf"),
+            Self::Failed(output) => {
+                t!("preview-office-no-pdf-because", reason = output.as_str())
             }
-            Self::Failed(output) => write!(f, "LibreOffice did not produce a PDF: {output}"),
+        })
+    }
+}
+
+/// Held while a conversion runs: they share one LibreOffice profile, and a
+/// second LibreOffice on a profile in use ends without a PDF.
+static CONVERTING: Mutex<()> = Mutex::new(());
+
+/// Waits for the conversions before this one, unless it is cancelled first.
+fn turn(cancel: &CancelToken) -> Result<MutexGuard<'static, ()>, Error> {
+    loop {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        match CONVERTING.try_lock() {
+            Ok(turn) => return Ok(turn),
+            // The lock guards no data a panic could have left half done.
+            Err(TryLockError::Poisoned(turn)) => return Ok(turn.into_inner()),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(50)),
         }
     }
 }
 
 /// Converts `input` to a PDF with `soffice`, writing it to `pdf`; the
 /// process is killed when `cancel` fires or [`CONVERT_TIMEOUT`] passes.
+/// One conversion runs at a time, the others wait for it.
 /// Blocking: call it on the blocking pool.
 ///
 /// # Errors
@@ -647,6 +724,7 @@ pub fn convert(
     pdf: &Path,
     cancel: &CancelToken,
 ) -> Result<(), Error> {
+    let _turn = turn(cancel)?;
     let cache = pdf.parent().map_or_else(cache_dir, Path::to_path_buf);
     std::fs::create_dir_all(&cache).map_err(Error::from_io)?;
     let work = tempfile::Builder::new()
@@ -668,7 +746,7 @@ pub fn convert(
     } else {
         profile_uri.replacen("file://", "file:///", 1)
     };
-    let mut child = Command::new(soffice)
+    let mut child = no_window(&mut Command::new(soffice))
         .arg("--headless")
         .arg("--norestore")
         .arg("--nologo")
@@ -683,7 +761,12 @@ pub fn convert(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| extension_error(ConvertError::Failed(format!("could not start: {e}"))))?;
+        .map_err(|e| {
+            extension_error(ConvertError::Failed(t!(
+                "preview-office-not-started",
+                error = ext::said_io(&e)
+            )))
+        })?;
     let deadline = Instant::now() + CONVERT_TIMEOUT;
     let status = loop {
         if cancel.is_cancelled() {
@@ -813,9 +896,9 @@ impl OfficeDoc {
 
     /// The count shown: the PDF's pages when converted, else what the
     /// file states.
-    fn count(&self) -> Option<(usize, &'static str)> {
+    fn count(&self) -> Option<(usize, Unit)> {
         match &self.rendering {
-            Rendering::Pages(pages) => Some((pages.count(), "page")),
+            Rendering::Pages(pages) => Some((pages.count(), Unit::Page)),
             Rendering::None(_) | Rendering::Missing(_) => {
                 self.meta.count.map(|n| (n, self.kind.unit()))
             }
@@ -827,7 +910,9 @@ impl OfficeDoc {
         match &self.rendering {
             Rendering::Pages(_) => String::new(),
             Rendering::None(reason) => reason.clone(),
-            Rendering::Missing(missing) => format!("{} is not installed", missing.name),
+            Rendering::Missing(missing) => {
+                t!("preview-office-not-installed", name = missing.name.as_str())
+            }
         }
     }
 
@@ -835,7 +920,7 @@ impl OfficeDoc {
     /// hint when a library is missing, and the metadata.
     fn fallback_text(&self, reason: &str) -> String {
         let mut text = String::new();
-        text.push_str(self.kind.name());
+        text.push_str(&self.kind.label());
         text.push_str("\n\n");
         text.push_str(reason);
         text.push('\n');
@@ -854,7 +939,7 @@ impl OfficeDoc {
                 text.push('\n');
             }
             if let Some((count, unit)) = self.count() {
-                let _ = writeln!(text, "{count} {unit}{}", if count == 1 { "" } else { "s" });
+                let _ = writeln!(text, "{}", unit.counted(count));
             }
         }
         text
@@ -870,11 +955,11 @@ fn format_size(bytes: u64) -> String {
     if bytes < 1024 {
         format!("{bytes} B")
     } else if value < KIB * KIB {
-        format!("{:.1} KiB", value / KIB)
+        format!("{} KiB", number(value / KIB, 1))
     } else if value < KIB * KIB * KIB {
-        format!("{:.1} MiB", value / (KIB * KIB))
+        format!("{} MiB", number(value / (KIB * KIB), 1))
     } else {
-        format!("{:.2} GiB", value / (KIB * KIB * KIB))
+        format!("{} GiB", number(value / (KIB * KIB * KIB), 2))
     }
 }
 
@@ -918,22 +1003,19 @@ impl PreviewDoc for OfficeDoc {
     }
 
     fn sections(&self) -> Vec<InfoSection> {
-        let mut rows = vec![("Kind".to_owned(), self.kind.name().to_owned())];
+        let mut rows = vec![(t!("preview-office-kind"), self.kind.label())];
         rows.extend(self.meta.rows.iter().cloned());
         if let Some((count, unit)) = self.count() {
-            let key = format!("{}{}", unit[..1].to_ascii_uppercase(), &unit[1..]);
-            rows.push((format!("{key}s"), count.to_string()));
+            rows.push((unit.label(), count.to_string()));
         }
         if let Some(size) = self.size {
-            rows.push(("Size".to_owned(), format_size(size)));
+            rows.push((t!("preview-office-size"), format_size(size)));
         }
         rows.push((
-            "Preview".to_owned(),
+            t!("preview-office-preview"),
             match &self.rendering {
-                Rendering::Pages(_) if self.cached => {
-                    "converted to PDF by LibreOffice (cached)".to_owned()
-                }
-                Rendering::Pages(_) => "converted to PDF by LibreOffice".to_owned(),
+                Rendering::Pages(_) if self.cached => t!("preview-office-converted-cached"),
+                Rendering::Pages(_) => t!("preview-office-converted"),
                 Rendering::None(_) | Rendering::Missing(_) => self.reason(),
             },
         ));
@@ -946,12 +1028,9 @@ impl PreviewDoc for OfficeDoc {
     }
 
     fn status(&self) -> Vec<String> {
-        let mut status = vec![self.kind.name().to_owned()];
+        let mut status = vec![self.kind.label()];
         if let Some((count, unit)) = self.count() {
-            status.push(format!(
-                "{count} {unit}{}",
-                if count == 1 { "" } else { "s" }
-            ));
+            status.push(unit.counted(count));
         }
         if let Some(size) = self.size {
             status.push(format_size(size));
@@ -970,10 +1049,6 @@ impl PreviewDoc for OfficeDoc {
         Err(Error::Unsupported(
             "office documents have no controls of their own",
         ))
-    }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
     }
 }
 
@@ -1033,7 +1108,7 @@ impl Previewer for OfficePreviewer {
         let bytes = ext::read_bytes(&*provider, loc, Some(MAX_BYTES + 1), &cancel).await?;
         let too_big = bytes.len() > MAX_BYTES;
         let (kind, _) = detect(&entry.name, &bytes[..bytes.len().min(4096)])
-            .ok_or(Error::Unsupported("not an office document"))?;
+            .ok_or_else(|| Error::Unsupported(ext::i18n::label(t!("preview-office-not-office"))))?;
         let size = entry.size;
         let modified = entry.modified;
         let name = entry.name.clone();
@@ -1047,7 +1122,7 @@ impl Previewer for OfficePreviewer {
                 return Ok(OfficeDoc::new(
                     kind,
                     meta,
-                    Rendering::None("the document is larger than 256 MiB".to_owned()),
+                    Rendering::None(t!("preview-office-too-large", limit = "256 MiB")),
                     size,
                     false,
                 ));
@@ -1099,7 +1174,7 @@ impl Previewer for OfficePreviewer {
                 Err(Error::Cancelled) => return Err(Error::Cancelled),
                 Err(error) => {
                     tracing::warn!(%error, "office conversion failed");
-                    (Rendering::None(error.to_string()), false)
+                    (Rendering::None(ext::said(&error)), false)
                 }
             };
             Ok(OfficeDoc::new(kind, meta, rendering, size, cached))

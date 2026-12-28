@@ -4,11 +4,8 @@
 
 #![deny(unsafe_code)]
 
-use std::sync::Arc;
-
-use ext::Extension;
-
 /// The message the fixture panics with.
 pub const MESSAGE: &str = "the panic fixture refuses to register";
 
-ext::plugin!(|| -> Arc<dyn Extension> { panic!("{MESSAGE}") });
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(|| panic!("{MESSAGE}"));

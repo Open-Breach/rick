@@ -1,0 +1,22 @@
+# The plugins of earlier Ricks that every new one has to load and use
+# (specs/plugin-boundary.md §8), as .github/scripts/kept-plugins.sh fetches
+# them and the tests of crates/tests/tests/kept.rs use them.
+#
+# One line for the first release of each protocol a Rick still serves:
+#
+#   <protocol> release <tag>
+#
+# and all plugins of that release are taken as they were published. While a
+# protocol is in no release, a commit that speaks it stands in for one, and
+# some of its plugins are built, one for each thing a plugin can be:
+#
+#   <protocol> commit <commit> <toolchain> <crate>...
+#
+# After the first release with a new protocol, its line becomes a `release`
+# line. A line goes only when PROTOCOL_MIN has passed its protocol.
+
+# The first commit that speaks protocol 1 as it was settled and builds on
+# every platform, with another compiler than this one's.
+1 commit 421e17e3e3f3c721a74c74d4c87073c879023286 1.98.0 ext-preview-hex
+# The commit that brought the last plugin behind the interface.
+2 commit 8021c8b302f383a6e46c2e114fb5e87a25009bf4 1.99.1 ext-git ext-preview-hex ext-search-walk ext-vfs-archive

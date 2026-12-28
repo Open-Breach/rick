@@ -6,6 +6,7 @@
 
 use std::io::Cursor;
 
+use ext::t;
 use types::Error;
 
 /// The gzip-free magic of a JPEG 2000 file, as an ICNS element carries it.
@@ -76,14 +77,14 @@ impl Variant {
             facts.push(format!("{} × {}", self.width, self.height));
         }
         if let Some(depth) = self.depth {
-            facts.push(format!("{depth}-bit"));
+            facts.push(t!("preview-icons-bit", depth = depth));
         }
         if let Some(ostype) = &self.ostype {
             facts.push(ostype.clone());
         }
         match &self.pixels {
             Ok(_) => facts.push(self.encoding.clone()),
-            Err(reason) => facts.push(format!("not decodable ({reason})")),
+            Err(reason) => facts.push(t!("preview-icons-not-decodable", reason = reason.as_str())),
         }
         facts
     }
@@ -94,7 +95,7 @@ impl Variant {
     pub fn describe(&self) -> String {
         let mut facts = self.facts();
         if let Some((x, y)) = self.hotspot {
-            facts.push(format!("hotspot {x}, {y}"));
+            facts.push(t!("preview-icons-hotspot-at", x = x, y = y));
         }
         facts.join(" · ")
     }
@@ -116,11 +117,24 @@ pub struct Container {
 }
 
 /// An invalid-data error with a message.
-fn invalid(message: impl Into<String>) -> Error {
+pub(crate) fn invalid(message: String) -> Error {
     Error::Io(std::io::Error::new(
         std::io::ErrorKind::InvalidData,
-        message.into(),
+        message,
     ))
+}
+
+/// The error for a file that does not parse; `reason`, in the words of its
+/// reader, is for the log.
+pub(crate) fn damaged(reason: impl std::fmt::Display) -> Error {
+    tracing::debug!(%reason, "icons: not read");
+    invalid(t!("preview-icons-damaged"))
+}
+
+/// Why a variant is not shown; `reason` is for the log, as in [`damaged`].
+fn variant_damaged(reason: impl std::fmt::Display) -> String {
+    tracing::debug!(%reason, "icons: variant not decoded");
+    t!("preview-icons-variant-damaged")
 }
 
 /// Whether `sniff` opens an ICO or a CUR: the header, a count, and a
@@ -168,7 +182,9 @@ impl Container {
         } else if is_ico_or_cur(bytes) {
             Self::ico(bytes)
         } else {
-            Err(Error::Unsupported("not an icon container"))
+            Err(Error::Unsupported(ext::i18n::label(t!(
+                "preview-icons-not-a-container"
+            ))))
         }
     }
 
@@ -178,7 +194,7 @@ impl Container {
     ///
     /// `Error::Io` when the directory does not parse.
     pub fn ico(bytes: &[u8]) -> Result<Self, Error> {
-        let dir = ico::IconDir::read(Cursor::new(bytes)).map_err(|e| invalid(e.to_string()))?;
+        let dir = ico::IconDir::read(Cursor::new(bytes)).map_err(damaged)?;
         let format = match dir.resource_type() {
             ico::ResourceType::Icon => Format::Ico,
             ico::ResourceType::Cursor => Format::Cur,
@@ -203,7 +219,7 @@ impl Container {
                     pixels: entry
                         .decode()
                         .map(ico::IconImage::into_rgba_data)
-                        .map_err(|e| e.to_string()),
+                        .map_err(variant_damaged),
                 }
             })
             .collect();
@@ -218,8 +234,7 @@ impl Container {
     ///
     /// `Error::Io` when the family does not parse.
     pub fn icns(bytes: &[u8]) -> Result<Self, Error> {
-        let family =
-            icns::IconFamily::read(Cursor::new(bytes)).map_err(|e| invalid(e.to_string()))?;
+        let family = icns::IconFamily::read(Cursor::new(bytes)).map_err(damaged)?;
         let mut variants = Vec::new();
         for element in &family.elements {
             let ostype = element.ostype.to_string();
@@ -234,7 +249,7 @@ impl Container {
                     ostype: Some(ostype),
                     encoding: String::new(),
                     hotspot: None,
-                    pixels: Err("unknown type".to_owned()),
+                    pixels: Err(t!("preview-icons-unknown-type")),
                 });
                 continue;
             };
@@ -252,9 +267,11 @@ impl Container {
             } else {
                 match icon_type.encoding() {
                     icns::Encoding::RLE24 | icns::Encoding::JP2PNG | icns::Encoding::ARGB => "RLE",
-                    icns::Encoding::Palette4 => "4-bit",
-                    icns::Encoding::Palette8 => "8-bit",
-                    icns::Encoding::Mono | icns::Encoding::MonoA => "1-bit",
+                    icns::Encoding::Palette4 => &t!("preview-icons-bit", depth = 4),
+                    icns::Encoding::Palette8 => &t!("preview-icons-bit", depth = 8),
+                    icns::Encoding::Mono | icns::Encoding::MonoA => {
+                        &t!("preview-icons-bit", depth = 1)
+                    }
                     icns::Encoding::Mask8 => "mask",
                 }
             };
@@ -270,7 +287,7 @@ impl Container {
                             .into_data()
                             .into_vec()
                     })
-                    .map_err(|e| e.to_string())
+                    .map_err(variant_damaged)
             };
             variants.push(Variant {
                 width: icon_type.pixel_width(),
@@ -358,6 +375,7 @@ mod tests {
 
     #[test]
     fn a_variant_describes_itself() {
+        ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
         let v = Variant {
             width: 16,
             height: 16,

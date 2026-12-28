@@ -1,6 +1,8 @@
 //! Path arithmetic for the path bar: segments, parent and root of a `VPath`,
 //! and the breadcrumbs of a [`Location`] on any provider.
 
+use ext::t;
+use model::Place;
 use types::{Location, ProviderId, VPath};
 use vfs_rick::{SCHEME, Virtual};
 
@@ -142,13 +144,14 @@ pub struct Crumb {
 
 /// The breadcrumbs of a location, provider by provider.
 ///
-/// A local path is its segments. A `rick://` location starts with its view,
-/// titled (`Trash` for `trash`), then the path below it; the root is
-/// `rick://`. An archive location is an OS path with the path inside the
-/// archive appended, so the segments above the archive file are local
-/// folders and open as such, the archive and everything below it stay on
-/// the archive provider: which segment is the archive is found by asking
-/// the filesystem, once per location (the caller caches). Any other
+/// A local path is its segments. A `rick://` location starts with its
+/// view, titled (`Trash` for `trash`), then the path below it; the root is
+/// `rick://`. A plugin's view is titled by the message `view-<name>`, or
+/// else by its name. An archive location is an OS path with the path
+/// inside the archive appended, so the segments above the archive file are
+/// local folders and open as such, the archive and everything below it
+/// stay on the archive provider: which segment is the archive is found by
+/// asking the filesystem, once per location (the caller caches). Any other
 /// provider's path is its segments on that provider.
 #[must_use]
 pub fn crumbs(location: &Location) -> Vec<Crumb> {
@@ -162,13 +165,18 @@ pub fn crumbs(location: &Location) -> Vec<Crumb> {
         };
         let title = Virtual::of(&Location::new(provider, view)).map_or_else(
             || {
+                let key = format!("view-{view}");
+                let said = t!(&key);
+                if said != key {
+                    return said;
+                }
                 let mut title = view.to_owned();
                 if let Some(first) = title.get(..1) {
                     title.replace_range(..1, &first.to_uppercase());
                 }
                 title
             },
-            |which| which.title().to_owned(),
+            virtual_title,
         );
         let mut out: Vec<Crumb> = Vec::new();
         for (label, prefix) in segments(&location.path) {
@@ -230,6 +238,43 @@ pub fn root_of(crumbs: &[Crumb]) -> Option<Location> {
         .iter()
         .find(|c| c.location.provider == last.location.provider)
         .map(|c| c.location.clone())
+}
+
+/// The name of one of Rick's own locations, in the chosen language.
+#[must_use]
+pub fn virtual_title(which: Virtual) -> String {
+    match which {
+        Virtual::Favorites => t!("place-favorites"),
+        Virtual::Recent => t!("place-recent"),
+        Virtual::Trash => t!("place-trash"),
+        Virtual::Machine => t!("place-machine"),
+        Virtual::Network => t!("panel-section-network"),
+        Virtual::Cloud => t!("panel-section-cloud"),
+    }
+}
+
+/// A place's title as the side panel shows it. The places Rick starts with
+/// are kept in `places.toml` under their English names and shown in the
+/// chosen language as long as they have them. A folder the user added has
+/// its own name, whatever it is: its icon is the plain folder.
+#[must_use]
+pub fn place_title(place: &Place) -> String {
+    if place.icon == model::DEFAULT_PLACE_ICON {
+        return place.title.clone();
+    }
+    match place.title.as_str() {
+        "Home" => t!("place-home"),
+        "Documents" => t!("place-documents"),
+        "Pictures" => t!("place-pictures"),
+        "Music" => t!("place-music"),
+        "Video" => t!("place-video"),
+        "Downloads" => t!("place-downloads"),
+        "Desktop" => t!("place-desktop"),
+        "Favorites" => t!("place-favorites"),
+        "Recent" => t!("place-recent"),
+        "Trash" => t!("place-trash"),
+        title => title.to_owned(),
+    }
 }
 
 /// The text a location shows in a tab's title: its last crumb's label.
@@ -436,6 +481,7 @@ mod crumb_tests {
 
     #[test]
     fn rick_locations_start_with_their_view() {
+        crate::english();
         let trash = Location::new(ProviderId::RICK, "trash");
         let c = crumbs(&trash);
         assert_eq!(c.len(), 1);
@@ -531,5 +577,19 @@ mod crumb_tests {
         assert_eq!(c[n - 2].location.provider, ProviderId::ARCHIVE);
         assert_eq!(c[n - 3].label, "link");
         assert_eq!(c[n - 3].location.provider, ProviderId::LOCAL);
+    }
+
+    /// A plugin's view has the title its messages give it, and else its name.
+    #[test]
+    fn a_plugin_s_view_is_titled_by_its_message() {
+        if !crate::german("paths::crumb_tests::a_plugin_s_view_is_titled_by_its_message") {
+            return;
+        }
+        let title = |view: &str| {
+            let crumbs = crumbs(&Location::new(ProviderId::RICK, view));
+            crumbs.first().map(|crumb| crumb.label.clone())
+        };
+        assert_eq!(title("apps").as_deref(), Some("Anwendungen"));
+        assert_eq!(title("unnamed").as_deref(), Some("Unnamed"));
     }
 }

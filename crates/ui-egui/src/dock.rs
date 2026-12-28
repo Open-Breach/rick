@@ -15,7 +15,9 @@ use std::collections::BTreeSet;
 
 use app::{App, Command, Event};
 use egui_dock::{DockState, Node, NodeIndex, Split, SurfaceIndex, TabIndex, Tree};
-use model::{Dock, DockTarget, Model, PaneId, Side, TabId, TabKind, WindowId};
+use model::{
+    Dock, DockTarget, Model, PaneId, SettingsChange, Side, SplitDir, TabId, TabKind, WindowId,
+};
 
 /// The structure of panes and tabs, as either side sees it.
 #[derive(Debug, Clone, PartialEq)]
@@ -155,6 +157,41 @@ pub struct DockSync {
     pub state: DockState<TabId>,
     /// The window this tree shows.
     pub window: WindowId,
+    /// How wide the dock was in the last frame; `None` for a tree that has
+    /// not been drawn yet.
+    width: Option<f32>,
+    /// The share the drag under way gives the preview pane.
+    share: Option<u16>,
+}
+
+/// What the pointer's button does in a frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hand {
+    /// Nothing.
+    Off,
+    /// It is held down.
+    Holds,
+    /// It was let go in this frame.
+    LetGo,
+}
+
+/// The share of the shown workspace's width that the preview has, in
+/// thousandths, where it is the pane right of all the others, as it opens.
+fn preview_share(model: &Model, window: WindowId) -> Option<u16> {
+    let preview = model.preview_tab(window).and_then(|t| model.pane_of(t))?;
+    match model.window(window)?.dock() {
+        Dock::Split {
+            dir: SplitDir::Right,
+            fraction,
+            second,
+            ..
+        } if **second == Dock::Pane(preview) => {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let share = ((1.0 - fraction.clamp(0.0, 1.0)) * 1000.0).round() as u16;
+            Some(share)
+        }
+        _ => None,
+    }
 }
 
 impl std::fmt::Debug for DockSync {
@@ -162,7 +199,7 @@ impl std::fmt::Debug for DockSync {
         f.debug_struct("DockSync")
             .field("window", &self.window)
             .field("shape", &tree_shape(self.state.main_surface()))
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -173,29 +210,32 @@ impl DockSync {
         let mut sync = Self {
             state: DockState::new(Vec::new()),
             window,
+            width: None,
+            share: None,
         };
         sync.rebuild(model);
         sync
     }
 
     /// Makes the tree match the model's window: its active workspace's
-    /// panes in its splits, with the model's fractions. Returns whether the
-    /// structure changed.
+    /// panes in its splits, with the model's fractions and focus. Returns
+    /// whether the structure changed.
     pub fn rebuild(&mut self, model: &Model) -> bool {
         let target = model_shape(model, self.window);
-        if tree_shape(self.state.main_surface()).map(|s| s.normalised())
-            == Some(target.normalised())
-        {
+        let changed = tree_shape(self.state.main_surface()).map(|s| s.normalised())
+            != Some(target.normalised());
+        if changed {
+            self.state = DockState::new(Vec::new());
+            self.width = None;
+            build(self.state.main_surface_mut(), NodeIndex::root(), &target);
+        } else {
             self.apply_fractions(&target);
-            return false;
         }
-        self.state = DockState::new(Vec::new());
-        build(self.state.main_surface_mut(), NodeIndex::root(), &target);
         let focused = model
             .window(self.window)
             .map_or(model.focused, model::Window::focused);
         self.focus_pane(model, focused);
-        true
+        changed
     }
 
     /// Puts the model's split fractions into the tree, where the trees have
@@ -295,17 +335,28 @@ impl DockSync {
             .collect()
     }
 
+    /// How wide the dock was drawn.
+    fn width(&self, model: &Model) -> f32 {
+        let all = self
+            .pane_rects(model)
+            .into_iter()
+            .fold(egui::Rect::NOTHING, |all, (_, rect)| all.union(rect));
+        all.width()
+    }
+
     /// Turns the user's changes to the tree into commands: closed tabs,
     /// panes dropped onto another pane's bar (a new workspace each), panes
     /// moved into new splits, a changed focus (only with `may_focus`, when
     /// the window has the system's focus) and changed fractions. Then
     /// rebuilds the tree from the model. `pointer` is where the pointer is,
-    /// to tell which pane a drop moved.
+    /// to tell which pane a drop moved; `hand` is what it does, to tell a
+    /// divider the user moves from one the dock moves.
     pub fn reconcile(
         &mut self,
         app: &mut App,
         events: &mut Vec<Event>,
         pointer: Option<egui::Pos2>,
+        hand: Hand,
         may_focus: bool,
     ) {
         let leaves: Vec<(NodeIndex, Vec<TabId>)> = {
@@ -358,23 +409,51 @@ impl DockSync {
         self.place_panes(app, events, pointer);
 
         // Focus. A pane showing the Preview tab never takes it: the preview
-        // follows the focus, so the keyboard stays with the explorer.
+        // follows the focus, so the keyboard stays with the explorer. Only
+        // a pane that is not the window's own focused one says something
+        // new: where windows share one viewport each of them has the
+        // system's focus, and would take the model's from the others.
+        let known = app
+            .model()
+            .window(self.window)
+            .map_or(app.model().focused, model::Window::focused);
         if may_focus
             && let Some(pane) = self.focused_pane(app.model())
-            && pane != app.model().focused
+            && pane != known
             && !shows_preview(app.model(), pane)
         {
             app.handle(Command::FocusPane(pane), events);
         }
 
-        // Display state the session keeps: the fractions.
+        // Display state the session keeps: the fractions. The dock moves a
+        // divider itself where a pane would get too narrow in a window that
+        // shrank: what the user gave the preview is what changes in a dock
+        // of the same width while the pointer has the divider.
+        let width = self.width(app.model());
+        let same_width = self.width.is_some_and(|was| (was - width).abs() < 0.5);
+        self.width = Some(width);
         if let Some(dock) = self.layout(app.model())
             && let Some(window) = app.model().window(self.window)
             && window.dock().same_shape(&dock)
             && !same_fractions(window.dock(), &dock)
         {
             let window = self.window;
+            let was = preview_share(app.model(), window);
             app.handle(Command::Layout { window, dock }, events);
+            let share = preview_share(app.model(), window);
+            if same_width && hand != Hand::Off && share != was {
+                self.share = share;
+            }
+        }
+        // Remembered once the divider is let go, not in every frame of the
+        // drag.
+        if hand != Hand::Holds
+            && let Some(share) = self.share.take()
+        {
+            app.handle(
+                Command::Settings(SettingsChange::PreviewShare(share)),
+                events,
+            );
         }
 
         self.rebuild(app.model());
@@ -785,6 +864,10 @@ mod tests {
         assert!(!dock.rebuild(&model), "nothing to do when in step");
         assert_eq!(dock.pane_rects(&model).len(), 3);
         assert_eq!(dock.focused_pane(&model), Some(model.focused));
+        // The focus moved in the model alone: the tree has it too.
+        assert!(model.focus(pane));
+        assert!(!dock.rebuild(&model), "same structure");
+        assert_eq!(dock.focused_pane(&model), Some(pane));
 
         model.close_tab(below);
         assert!(dock.rebuild(&model));

@@ -174,6 +174,42 @@ pub fn extensions() -> Vec<(&'static str, Arc<dyn Extension>)> {
             Arc::new(ext_preview_icons::IconsPreview::new()),
         ),
         (
+            "ext-preview-sheet",
+            Arc::new(ext_preview_sheet::SheetPreview::new()),
+        ),
+        (
+            "ext-preview-font",
+            Arc::new(ext_preview_font::FontPreview::new()),
+        ),
+        (
+            "ext-preview-ebook",
+            Arc::new(ext_preview_ebook::EbookPreview::new()),
+        ),
+        (
+            "ext-preview-psd",
+            Arc::new(ext_preview_psd::PsdPreview::new()),
+        ),
+        (
+            "ext-preview-data",
+            Arc::new(ext_preview_data::DataPreview::new()),
+        ),
+        (
+            "ext-preview-raw",
+            Arc::new(ext_preview_raw::RawPreview::new()),
+        ),
+        (
+            "ext-preview-heic",
+            Arc::new(ext_preview_heic::HeicPreview::new()),
+        ),
+        (
+            "ext-preview-mail",
+            Arc::new(ext_preview_mail::MailPreview::new()),
+        ),
+        (
+            "ext-preview-notebook",
+            Arc::new(ext_preview_notebook::NotebookPreview::new()),
+        ),
+        (
             "ext-preview-hex",
             Arc::new(ext_preview_hex::HexPreview::new()),
         ),
@@ -306,14 +342,24 @@ const KINDS: &[PreviewerKinds] = &[
     ("ext-preview-code", Kind::Programming, &[]),
     ("ext-preview-media", Kind::Media, &[]),
     ("ext-preview-office", Kind::Documents, &[]),
-    // An eBook is a document (specs/readme.md, *File types*), though its
-    // preview is the list of what the book holds.
+    // An eBook is a document (specs/readme.md, *File types*), though the
+    // archive previewer declares it too.
     (
         "ext-preview-archive",
         Kind::Archives,
         &[("EPUB", Kind::Documents)],
     ),
     ("ext-preview-icons", Kind::Media, &[]),
+    ("ext-preview-sheet", Kind::Documents, &[]),
+    ("ext-preview-font", Kind::Documents, &[]),
+    ("ext-preview-ebook", Kind::Documents, &[]),
+    ("ext-preview-psd", Kind::Media, &[]),
+    // Data formats (specs/readme.md, *File types*).
+    ("ext-preview-data", Kind::Programming, &[]),
+    ("ext-preview-raw", Kind::Media, &[]),
+    ("ext-preview-heic", Kind::Media, &[]),
+    ("ext-preview-mail", Kind::Documents, &[]),
+    ("ext-preview-notebook", Kind::Documents, &[]),
 ];
 
 /// The kind of the type `name` that the previewer of the crate
@@ -370,7 +416,7 @@ impl Facts {
             ..Self::default()
         };
         for (name, extension) in extensions {
-            let mut registry = Registry::with_platform(Arc::clone(platform));
+            let mut registry = Registry::with_host(platform::lend(Arc::clone(platform)));
             registry
                 .load(&**extension)
                 .map_err(|e| ReadmeError::Extension {
@@ -392,7 +438,7 @@ impl Facts {
                 }
             }
             if let Some(provider) = registry.providers().first() {
-                if vfs_rick::is_cloud_provider(provider.id()) {
+                if registry.section_of(provider.id()) == Some(ext::ConnectionSection::Cloud) {
                     facts.cloud.push(manifest.name.to_owned());
                 } else {
                     facts.storage.push(manifest.name.to_owned());
@@ -442,6 +488,7 @@ const TYPE_NAMES: &[(&[&str], &str)] = &[
     (&["svg", "svgz"], "SVG"),
     (&["md", "markdown"], "Markdown"),
     (&["html", "htm"], "HTML"),
+    (&["ipynb"], "Jupyter Notebook"),
     (&["tsv", "tab"], "TSV"),
     (&["txt", "text", "readme", "license"], "TXT"),
     (&["diff", "patch"], "Diff"),
@@ -462,8 +509,31 @@ const TYPE_NAMES: &[(&[&str], &str)] = &[
     (&["py"], "Python"),
     (&["rb"], "Ruby"),
     (&["go"], "Go"),
+    (&["kt", "kts"], "Kotlin"),
+    (&["swift"], "Swift"),
+    (&["less"], "Less"),
+    (&["tf", "hcl"], "Terraform"),
+    (&["cmake"], "CMake"),
+    (&["vue"], "Vue"),
+    (&["svelte"], "Svelte"),
+    (&["dart"], "Dart"),
+    (&["zig"], "Zig"),
+    (&["nix"], "Nix"),
+    (&["graphql"], "GraphQL"),
+    (&["proto"], "Protocol Buffers"),
+    (&["jl"], "Julia"),
+    (&["ex", "exs"], "Elixir"),
+    (&["lua"], "Lua"),
+    (&["scala"], "Scala"),
+    (&["groovy"], "Groovy"),
+    (&["hs"], "Haskell"),
+    (&["tex"], "LaTeX"),
+    (&["bat", "cmd"], "Batch"),
     (&["wav", "wave"], "WAV"),
     (&["mp4", "m4v"], "MP4"),
+    (&["webm"], "WebM"),
+    (&["ogg", "oga"], "OGG"),
+    (&["opus"], "Opus"),
     (&["7z"], "7z"),
     (&["tar.gz", "tgz"], "TAR.GZ"),
     (&["tar.zst", "tzst"], "TAR.ZST"),
@@ -472,6 +542,8 @@ const TYPE_NAMES: &[(&[&str], &str)] = &[
     (&["tar.lz4", "tlz4"], "TAR.LZ4"),
     (&["img", "ima", "raw"], "IMG"),
     (&["qcow2", "qcow"], "QCOW2"),
+    (&["sqlite", "sqlite3", "db", "db3"], "SQLite"),
+    (&["parquet"], "Parquet"),
 ];
 
 /// The short name of the file type a previewer claims as `extension`: the
@@ -735,9 +807,10 @@ pub fn install(version: &str, platforms: &[String]) -> String {
     let mut out: Vec<String> = blocks.into_iter().flatten().collect();
     out.push(VERIFY.to_owned());
     out.push(
-        "The Office preview is a separate download and needs LibreOffice installed. Audio and \
-         video are in the Linux archive, where they need the GStreamer plug-ins, and a separate \
-         download on macOS and Windows."
+        "The Office preview is a separate download and needs LibreOffice installed; so is the \
+         HEIC preview, which needs libheif with an HEVC decoder. Audio and video are in the \
+         Linux archive, where they need the GStreamer plug-ins, and a separate download on macOS \
+         and Windows."
             .to_owned(),
     );
     out.push(

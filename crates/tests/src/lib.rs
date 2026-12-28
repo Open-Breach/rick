@@ -57,6 +57,16 @@ pub fn local(path: &std::path::Path) -> types::Location {
 /// test's).
 #[must_use]
 pub fn alone(name: &str) -> bool {
+    alone_with(name, &[])
+}
+
+/// [`alone`], with these variables in the environment of the second process.
+///
+/// # Panics
+///
+/// As [`alone`] does.
+#[must_use]
+pub fn alone_with(name: &str, variables: &[(&str, &std::path::Path)]) -> bool {
     /// Names the test of the second process, in its environment.
     const MARK: &str = "RICK_TEST_ALONE";
     if std::env::var(MARK).is_ok_and(|test| test == name) {
@@ -66,6 +76,7 @@ pub fn alone(name: &str) -> bool {
     let output = std::process::Command::new(&exe)
         .args([name, "--exact", "--include-ignored", "--nocapture"])
         .env(MARK, name)
+        .envs(variables.iter().copied())
         .output()
         .unwrap_or_else(|e| panic!("{}: {e}", exe.display()));
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -102,4 +113,18 @@ pub fn read_until(path: &std::path::Path, done: impl Fn(&str) -> bool) -> String
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
+}
+
+/// Closes Rick's window as the exit does: what is still waiting to be saved
+/// is written first. For a test that starts Rick again on the same
+/// configuration directory: both are in this process and write through the
+/// same temporary file, so a start during a late write of the one before
+/// could read an older settings file, or an empty one.
+///
+/// # Panics
+///
+/// When the session is not saved.
+pub fn quit(mut harness: egui_kittest::Harness<'_, ui_egui::RickUi>) {
+    let app = harness.state_mut().app_mut();
+    app.save_session().unwrap_or_else(|e| panic!("{e}"));
 }

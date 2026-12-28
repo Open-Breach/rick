@@ -1,17 +1,17 @@
 //! Discovery of the plugins directories, the manifest checks and the loading
 //! of every plugin at start.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ext::platform::{Platform, loader};
-use ext::{API_VERSION, Extension, Platforms, Points};
+use ext::{Extension, Platforms, Points};
+use platform::{Platform, loader};
 use tracing::{debug, info, info_span, warn};
 
-use crate::load::{LoadError, Loaded, load_library};
+use crate::boundary;
+use crate::load::{LoadError, Loaded};
 use crate::manifest::{self, ConnectionToml, Head, MANIFEST_FILE, ManifestError, PluginToml};
-use crate::{HOST_RICK, HOST_TOOLCHAIN};
 
 /// The directory, beside the binary and in the config directory, whose
 /// subdirectories are plugins.
@@ -44,6 +44,9 @@ pub enum PluginStatus {
     Loaded,
     /// Listed in `rick.toml` as disabled: on disk, not loaded.
     Disabled,
+    /// Of the per-user folder, and the user has not allowed it as it is
+    /// ([`Options::trusted`]): on disk, not loaded.
+    Untrusted,
     /// Not loaded, for the reason given.
     Refused(String),
 }
@@ -59,6 +62,9 @@ pub struct Plugin {
     pub name: String,
     /// What the manifest says the plugin does; empty when it says nothing.
     pub description: String,
+    /// The name of its icon, as the manifest gives it; empty when it gives
+    /// none.
+    pub icon: String,
     /// The version the manifest gives.
     pub version: String,
     /// The points the manifest lists.
@@ -69,9 +75,15 @@ pub struct Plugin {
     /// The names of an entry that make a folder the plugin's business, as
     /// the manifest lists them.
     pub markers: Vec<String>,
-    /// The kinds of connection it adds to *Add…* in the side panel, as the
-    /// manifest lists them.
+    /// The kinds of connection it adds to *Connect…* in the side panel, as
+    /// the manifest lists them.
     pub connections: Vec<ConnectionToml>,
+    /// The kinds of contribution its manifest lists that this Rick does not
+    /// know.
+    pub unknown_kinds: Vec<String>,
+    /// What the manifest says it uses, by the names of `ext::permission` or
+    /// its own.
+    pub permissions: Vec<String>,
     /// The plugin's directory.
     pub dir: PathBuf,
     /// Which plugins directory it was found in.
@@ -79,6 +91,10 @@ pub struct Plugin {
     /// Loaded, disabled or refused.
     pub status: PluginStatus,
 }
+
+/// Whether the plugin `id` in the folder given may be loaded: what the
+/// application asks the user (specs/system-integration.md §9).
+pub type Trusted = Arc<dyn Fn(&str, &Path) -> bool + Send + Sync>;
 
 /// What the host is told at start.
 #[derive(Clone, Default)]
@@ -91,9 +107,8 @@ pub struct Options {
     /// Ids of the extensions compiled into the binary, which a plugin of the
     /// same id cannot replace.
     pub compiled_in: Vec<String>,
-    /// The platform services lent to every plugin while it registers
-    /// (`ext::Registry::platform`); the platform the binary runs on when
-    /// `None`.
+    /// The platform whose services every plugin is lent while it registers
+    /// (`ext::Registry::host`); the one the binary runs on when `None`.
     pub platform: Option<Arc<dyn Platform>>,
     /// The question queue lent to every plugin while it registers
     /// (`ext::Registry::prompts`); none when `None`, so a plugin that must
@@ -103,6 +118,9 @@ pub struct Options {
     /// (`ext::Registry::settings_store`); none when `None`, so a plugin
     /// works with its defaults and remembers nothing.
     pub settings: Option<Arc<dyn ext::SettingsStore>>,
+    /// Which plugins of the per-user folder may be loaded; none when
+    /// `None`. One beside the binary came with it and is not asked about.
+    pub trusted: Option<Trusted>,
 }
 
 impl std::fmt::Debug for Options {
@@ -114,6 +132,7 @@ impl std::fmt::Debug for Options {
             .field("platform", &self.platform.is_some())
             .field("prompts", &self.prompts.is_some())
             .field("settings", &self.settings.is_some())
+            .field("trusted", &self.trusted.is_some())
             .finish()
     }
 }
@@ -125,7 +144,7 @@ impl Options {
     pub fn platform(&self) -> Arc<dyn Platform> {
         self.platform
             .clone()
-            .unwrap_or_else(|| Arc::new(ext::platform::Native::new()))
+            .unwrap_or_else(|| Arc::new(platform::Native::new()))
     }
 
     /// The two plugins directories: beside the binary `exe` and in the
@@ -188,6 +207,21 @@ impl Host {
             plugins.push(plugin);
             loaded.extend(library);
         }
+        // One that is not allowed claims no id, so one after it in the same
+        // folder may have it: then there is nothing to ask about.
+        let theirs = |plugin: &&Plugin| plugin.source == Source::PerUser;
+        let dirs: BTreeSet<PathBuf> = plugins
+            .iter()
+            .filter(theirs)
+            .map(|plugin| plugin.dir.clone())
+            .collect();
+        for plugin in &mut plugins {
+            if plugin.status == PluginStatus::Untrusted
+                && let Some(winner) = taken.get(&plugin.id).filter(|dir| dirs.contains(*dir))
+            {
+                plugin.status = PluginStatus::Refused(shadowed(winner));
+            }
+        }
         plugins.sort_by(|a, b| a.source.cmp(&b.source).then_with(|| a.dir.cmp(&b.dir)));
         loaded.sort_by(|a, b| a.manifest().id.0.cmp(b.manifest().id.0));
         Self { plugins, loaded }
@@ -242,17 +276,6 @@ fn scan(source: Source, dir: &Path) -> Vec<Candidate> {
         .collect()
 }
 
-/// The reason a plugin of another Rick release is refused with, as the
-/// plugins table and the Extensions dialogue show it; `rick` is what its
-/// manifest names, empty when it names none.
-fn built_for(rick: &str) -> String {
-    if rick.is_empty() {
-        "Built for an unknown Rick".to_owned()
-    } else {
-        format!("Built for Rick {rick}")
-    }
-}
-
 /// The row of a plugin whose manifest this host could not read as a whole:
 /// what `head` says of it, the directory's name for its id when the file
 /// names none, and the reason.
@@ -266,11 +289,14 @@ fn unread(candidate: Candidate, head: Head, reason: String) -> Plugin {
         id: head.id.unwrap_or(dir_name),
         name: head.name,
         description: head.description,
+        icon: head.icon,
         version: head.version,
         points: Points::empty(),
         previews: Vec::new(),
         markers: Vec::new(),
         connections: Vec::new(),
+        unknown_kinds: Vec::new(),
+        permissions: Vec::new(),
         dir: candidate.dir,
         source: candidate.source,
         status: PluginStatus::Refused(reason),
@@ -293,49 +319,55 @@ fn process(
     let toml = match PluginToml::parse(text) {
         Ok(toml) => toml,
         Err(error) => {
-            // The file of another release may hold keys this host does not
-            // know. It is refused for its release, which the user can act
-            // on, not for its spelling.
+            // The file of another release may spell a key this host needs
+            // in another way. It is refused for its release or its
+            // protocol, which the user can act on, not for its spelling.
             let head = Head::parse(text);
-            let reason = match &head {
-                Some(head) if head.rick != HOST_RICK => built_for(&head.rick),
-                _ => error.to_string(),
-            };
+            let misfit = head
+                .as_ref()
+                .and_then(|head| manifest::misfit(&head.rick, head.protocols()));
+            let reason = misfit.unwrap_or_else(|| error.to_string());
             return (unread(candidate, head.unwrap_or_default(), reason), None);
         }
     };
     let span = info_span!("plugin", id = %toml.id, dir = %candidate.dir.display());
     let _enter = span.enter();
-    let outcome = check_and_load(&toml, &candidate.dir, options, taken);
-    let status = match &outcome {
-        Ok(Some(_)) => {
+    let (status, loaded) = match check_and_load(&toml, &candidate, options, taken) {
+        Ok(Checked::Loaded(plugin)) => {
             info!("loaded");
-            PluginStatus::Loaded
+            (PluginStatus::Loaded, Some(plugin))
         }
-        Ok(None) => {
+        Ok(Checked::Disabled) => {
             info!("disabled");
-            PluginStatus::Disabled
+            (PluginStatus::Disabled, None)
+        }
+        Ok(Checked::Untrusted) => {
+            info!("not allowed yet");
+            (PluginStatus::Untrusted, None)
         }
         Err(reason) => {
             warn!(%reason, "refused");
-            PluginStatus::Refused(reason.clone())
+            (PluginStatus::Refused(reason), None)
         }
     };
     (
         Plugin {
-            points: toml.points().unwrap_or_default(),
+            points: toml.known_points(),
+            unknown_kinds: toml.unknown_kinds(),
             id: toml.id,
             name: toml.name,
             description: toml.description,
+            icon: toml.icon,
             version: toml.version,
             previews: toml.previews,
             markers: toml.markers,
             connections: toml.connections,
+            permissions: toml.permissions,
             dir: candidate.dir,
             source: candidate.source,
             status,
         },
-        outcome.ok().flatten(),
+        loaded,
     )
 }
 
@@ -403,27 +435,60 @@ fn load_with_folder_named(
     }
 }
 
-/// The checks, in order, then the load; `Ok(None)` for a disabled plugin.
+/// The name of the plugin's library in its folder `dir`, or why there is
+/// none.
+fn library<'a>(toml: &'a PluginToml, dir: &Path) -> Result<&'a str, String> {
+    let os = std::env::consts::OS;
+    let file = toml
+        .library
+        .for_os(os)
+        .ok_or_else(|| format!("no library named for {os}"))?;
+    // In the folder itself: what is allowed is the folder, and a path that
+    // leads out of it would have code run that nobody was asked about.
+    if Path::new(file).file_name() != Some(file.as_ref()) {
+        return Err(format!("library outside the plugin's folder: {file}"));
+    }
+    if !dir.join(file).is_file() {
+        return Err(format!("library missing: {file}"));
+    }
+    Ok(file)
+}
+
+/// Why a plugin is refused whose id the one in `winner` has.
+fn shadowed(winner: &Path) -> String {
+    format!(
+        "shadowed by the plugin with the same id at {}",
+        winner.display()
+    )
+}
+
+/// What became of a plugin nothing is wrong with.
+enum Checked {
+    Loaded(Arc<Loaded>),
+    Disabled,
+    Untrusted,
+}
+
+/// The checks, in order, then the load; an error is the reason the plugin
+/// is refused for.
 fn check_and_load(
     toml: &PluginToml,
-    dir: &Path,
+    candidate: &Candidate,
     options: &Options,
     taken: &mut BTreeMap<String, PathBuf>,
-) -> Result<Option<Arc<Loaded>>, String> {
-    // The release first, and from the manifest alone: a plugin shares the
-    // kernel libraries with the Rick it was built with, so the library of
-    // another release is never mapped (specs/plugin-distribution.md §3).
-    // Its id stays free for a plugin of this release.
-    if toml.rick != HOST_RICK {
-        return Err(built_for(&toml.rick));
+) -> Result<Checked, String> {
+    let dir = candidate.dir.as_path();
+    // The protocols first, and from the manifest alone: the library of a
+    // plugin that speaks none of this Rick's is never opened
+    // (specs/plugin-boundary.md §8). Its id stays free for a plugin that
+    // fits.
+    if let Some(misfit) = manifest::misfit(&toml.rick, toml.protocols()) {
+        return Err(misfit);
     }
-    let points = toml.points().map_err(|e| e.to_string())?;
-    let platforms = toml.platforms().map_err(|e| e.to_string())?;
+    // Those of a newer Rick are none of this one's.
+    let (points, platforms) = (toml.known_points(), toml.known_platforms());
     if let Some(winner) = taken.get(&toml.id) {
-        return Err(format!(
-            "shadowed by the plugin with the same id at {}",
-            winner.display()
-        ));
+        return Err(shadowed(winner));
     }
     if options.compiled_in.contains(&toml.id) {
         return Err("compiled into this binary".to_owned());
@@ -432,43 +497,37 @@ fn check_and_load(
     if !platforms.contains(current) {
         return Err(format!("built for {platforms}, not {current}"));
     }
-    if toml.api_version != API_VERSION {
-        return Err(format!(
-            "extension API version {}; this host speaks {API_VERSION}",
-            toml.api_version
-        ));
-    }
-    if toml.toolchain != HOST_TOOLCHAIN {
-        return Err(format!(
-            "built with `{}`; this host with `{HOST_TOOLCHAIN}`",
-            toml.toolchain
-        ));
-    }
-    let os = std::env::consts::OS;
-    let file = toml
-        .library
-        .for_os(os)
-        .ok_or_else(|| format!("no library named for {os}"))?;
+    let file = library(toml, dir)?;
     let path = dir.join(file);
-    if !path.is_file() {
-        return Err(format!("library missing: {file}"));
+    let disabled = options.disabled.contains(&toml.id);
+    // Until it is allowed it does not stand for its id: the plugin beside
+    // the binary that it would replace goes on working.
+    if candidate.source == Source::PerUser && !disabled {
+        let trusted = options.trusted.as_ref();
+        if !trusted.is_some_and(|trusted| trusted(&toml.id, dir)) {
+            return Ok(Checked::Untrusted);
+        }
     }
     // The id is claimed from here on, disabled or not: a disabled per-user
     // plugin still stands for its id.
     taken.insert(toml.id.clone(), dir.to_owned());
-    if options.disabled.contains(&toml.id) {
-        return Ok(None);
+    if disabled {
+        return Ok(Checked::Disabled);
     }
     let load = || {
-        load_library(
+        boundary::load(
             &path,
-            options.platform(),
-            options.prompts.clone(),
-            options.settings.clone(),
+            boundary::Services {
+                host: Some(platform::lend(options.platform())),
+                settings: options.settings.clone(),
+                prompts: options.prompts.clone(),
+            },
         )
     };
     let loaded = match load() {
-        Err(LoadError::Open(error)) if os == "windows" && brings_libraries(dir, file) => {
+        Err(LoadError::Open(error))
+            if std::env::consts::OS == "windows" && brings_libraries(dir, file) =>
+        {
             load_with_folder_named(dir, LoadError::Open(error), load)
         }
         outcome => outcome,
@@ -493,7 +552,7 @@ fn check_and_load(
             manifest.points
         ));
     }
-    Ok(Some(Arc::new(loaded)))
+    Ok(Checked::Loaded(Arc::new(loaded)))
 }
 
 #[cfg(test)]

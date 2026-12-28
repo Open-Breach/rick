@@ -1,14 +1,14 @@
 [package]
 name = "xtask"
 version.workspace = true
-description = "Rick's build tasks: `cargo xtask bundle` lays out the binary, the shared kernel libraries and every plugin in target/<profile>/bundle/, and `cargo xtask package` makes the packages of the separate plugins from it."
+description = "Rick's build tasks: `cargo xtask bundle` lays out the binary, its helpers and every plugin in target/<profile>/bundle/, and `cargo xtask package` makes the packages of the separate plugins from it."
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
 
 # No kernel crate: the bundler drives a whole-workspace build and the
-# workspace's own `rick-plugin-manifest` helper (QUESTIONS.md 81).
+# workspace's own `rick-plugin-manifest` helper.
 [dependencies]
 serde_json = { workspace = true }
 # For `package`: the plugins' manifests are read, their folders zipped and
@@ -18,6 +18,7 @@ flate2 = { workspace = true }
 sha2 = { workspace = true }
 toml = { workspace = true }
 zip = { workspace = true }
+
 
 [lints]
 workspace = true

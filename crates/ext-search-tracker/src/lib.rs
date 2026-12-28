@@ -85,6 +85,7 @@ impl TrackerExtension {
                 id: ID,
                 name: "Tracker",
                 description: "Searches the GNOME file index (Tracker 3) from the search box.",
+                icon: "MAGNIFYING_GLASS",
                 version: Version::parse(env!("CARGO_PKG_VERSION"))
                     .unwrap_or_else(|_| Version::new(0, 0, 0)),
                 api_version: API_VERSION,
@@ -93,6 +94,7 @@ impl TrackerExtension {
                 platforms: Platforms::LINUX,
                 previews: &[],
                 markers: &[],
+                permissions: &[ext::permission::FILESYSTEM, ext::permission::PROGRAMS],
                 connections: &[],
                 commands: &[],
             },
@@ -106,16 +108,26 @@ impl Extension for TrackerExtension {
     }
 
     fn register(&self, reg: &mut Registry) -> Result<(), Error> {
-        reg.translations(&[("en", include_str!("../locales/en.ftl"))]);
+        reg.translations(&[
+            ("en", include_str!("../locales/en.ftl")),
+            ("de", include_str!("../locales/de.ftl")),
+        ]);
         reg.search_index(Arc::new(TrackerIndex::new(Arc::new(Process))));
         Ok(())
     }
 }
 
-ext::plugin!(|| Arc::new(TrackerExtension::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(
+    || Arc::new(TrackerExtension::new()) as Arc<dyn Extension>,
+    protocol_min = 2
+);
+
+/// Tells whoever follows the index that its availability changed.
+type Tell = Arc<dyn Fn() + Send + Sync>;
 
 /// What the probe found out, shared with the loop that keeps asking.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct State {
     /// The service answered the last probe.
     available: AtomicBool,
@@ -123,6 +135,8 @@ pub struct State {
     probed: AtomicBool,
     /// What the probe learnt about the tools, for the query command.
     tools: std::sync::Mutex<backend::Tools>,
+    /// Called when a probe has another answer than the one before.
+    tell: std::sync::Mutex<Option<Tell>>,
     /// Which of the indexer's command lines is installed, looked up once:
     /// `Some(None)` is neither.
     installed: std::sync::OnceLock<Option<backend::Tools>>,
@@ -166,8 +180,28 @@ impl State {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = tools;
         }
-        self.available.store(available, Ordering::SeqCst);
-        self.probed.store(true, Ordering::SeqCst);
+        let was = self.available.swap(available, Ordering::SeqCst);
+        let probed = self.probed.swap(true, Ordering::SeqCst);
+        if was == available && probed {
+            return;
+        }
+        let tell = self
+            .tell
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(tell) = tell {
+            tell();
+        }
+    }
+}
+
+impl std::fmt::Debug for State {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("State")
+            .field("available", &self.available())
+            .field("probed", &self.probed())
+            .finish_non_exhaustive()
     }
 }
 
@@ -280,6 +314,14 @@ impl SearchIndex for TrackerIndex {
         } else {
             Availability::Disabled(t!("search-tracker-tracker-has-not-answered-yet"))
         }
+    }
+
+    fn on_change(&self, tell: Tell) {
+        *self
+            .state
+            .tell
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(tell);
     }
 
     fn scope(&self) -> SearchScope {

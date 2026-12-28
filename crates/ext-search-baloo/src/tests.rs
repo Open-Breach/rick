@@ -13,7 +13,7 @@ use super::*;
 fn query(text: &str, root: Option<&Path>) -> Query {
     Query {
         text: text.into(),
-        root: root.map(|r| Location::new(hits::PROVIDER_ID, ext::platform::paths::from_path(r))),
+        root: root.map(|r| Location::new(hits::PROVIDER_ID, sys::paths::from_path(r))),
         kind: QueryKind::Name,
         filters: Vec::new(),
     }
@@ -86,6 +86,30 @@ fn the_probe_decides_availability_and_follows_the_service() {
     assert_eq!(index.id(), ID);
 }
 
+/// Rick asks once and again when the index says so: it says so when a probe
+/// has another answer, and only then.
+#[test]
+fn a_change_of_the_service_is_told_once() {
+    let fake = Fake::new();
+    backend::tests::make_absent(&fake);
+    let index = BalooIndex::new(Arc::clone(&fake) as Arc<dyn Service>);
+    after_the_first_probe(&index);
+    let told = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = Arc::clone(&told);
+    index.on_change(Arc::new(move || {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }));
+    let probed = || {
+        ext::runtime::block_on(index.probe());
+        told.load(std::sync::atomic::Ordering::SeqCst)
+    };
+    assert_eq!(probed(), 0, "still not there");
+    backend::tests::make_present(&fake);
+    assert_eq!((probed(), probed()), (1, 1));
+    backend::tests::make_absent(&fake);
+    assert_eq!((probed(), probed()), (2, 2));
+}
+
 /// The tool prints `/`-rooted paths, which a Windows path cannot stand in
 /// for; the connector never runs there, so the tests on files of this
 /// machine say so and stop.
@@ -138,7 +162,7 @@ fn a_query_runs_the_tool_and_streams_the_hits_that_are_on_disk() {
         .unwrap_or_else(|| panic!("deep"));
     assert_eq!(
         deep.entry.path,
-        ext::platform::paths::from_path(&root.join("sub/foo-deep.md"))
+        sys::paths::from_path(&root.join("sub/foo-deep.md"))
     );
     assert_eq!(deep.entry.id.provider, hits::PROVIDER_ID);
     assert_eq!(deep.entry.size, Some(5));

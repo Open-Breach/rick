@@ -1,12 +1,20 @@
 //! What a media file says about itself without decoding it: the container
-//! and stream headers of MP3, WAV, MP4 and AVI, and the tags they carry
-//! (ID3 through the `id3` crate, RIFF `INFO` lists, MP4 `ilst` items).
-//! This is what the preview shows when GStreamer is not there, and the
-//! File info rows in every case.
+//! and stream headers of each [`Kind`], and the tags they carry (ID3
+//! through the `id3` crate, RIFF `INFO` lists, MP4 `ilst` items, Vorbis
+//! comments, a Matroska title). This is what the preview shows when
+//! GStreamer is not there, and the File info rows in every case.
 
 use std::time::Duration;
 
-/// The four formats.
+use ext::{Text, t};
+
+pub mod aac;
+pub mod flac;
+pub mod matroska;
+pub mod ogg;
+mod vorbis;
+
+/// The formats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
     /// MPEG audio layer III.
@@ -17,13 +25,39 @@ pub enum Kind {
     Mp4,
     /// RIFF AVI.
     Avi,
+    /// Matroska.
+    Mkv,
+    /// `WebM`, the web's subset of Matroska.
+    WebM,
+    /// FLAC.
+    Flac,
+    /// Ogg with sound: Vorbis, FLAC and the rarer ones.
+    Ogg,
+    /// Opus, which is Ogg too.
+    Opus,
+    /// Ogg with a video stream.
+    OggVideo,
+    /// AAC in ADTS frames.
+    Aac,
 }
 
 impl Kind {
-    /// All four.
-    pub const ALL: [Self; 4] = [Self::Mp3, Self::Wav, Self::Mp4, Self::Avi];
+    /// All of them. A name two of them go by means the first.
+    pub const ALL: [Self; 11] = [
+        Self::Mp3,
+        Self::Wav,
+        Self::Mp4,
+        Self::Avi,
+        Self::Mkv,
+        Self::WebM,
+        Self::Flac,
+        Self::Ogg,
+        Self::Opus,
+        Self::OggVideo,
+        Self::Aac,
+    ];
 
-    /// The name shown in the status bar and File info.
+    /// The format's name in English; [`Self::label`] is the one shown.
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
@@ -31,13 +65,42 @@ impl Kind {
             Self::Wav => "WAV audio",
             Self::Mp4 => "MP4 video",
             Self::Avi => "AVI video",
+            Self::Mkv => "MKV video",
+            Self::WebM => "WebM video",
+            Self::Flac => "FLAC audio",
+            Self::Ogg => "Ogg audio",
+            Self::Opus => "Opus audio",
+            Self::OggVideo => "Ogg video",
+            Self::Aac => "AAC audio",
+        }
+    }
+
+    /// The name shown in the status bar and File info, in the user's
+    /// language.
+    #[must_use]
+    pub fn label(self) -> String {
+        match self {
+            Self::Mp3 => t!("preview-media-mp3"),
+            Self::Wav => t!("preview-media-wav"),
+            Self::Mp4 => t!("preview-media-mp4"),
+            Self::Avi => t!("preview-media-avi"),
+            Self::Mkv => t!("preview-media-mkv"),
+            Self::WebM => t!("preview-media-webm"),
+            Self::Flac => t!("preview-media-flac"),
+            Self::Ogg => t!("preview-media-ogg"),
+            Self::Opus => t!("preview-media-opus"),
+            Self::OggVideo => t!("preview-media-ogg-video"),
+            Self::Aac => t!("preview-media-aac"),
         }
     }
 
     /// Whether the format is audio only.
     #[must_use]
     pub fn is_audio(self) -> bool {
-        matches!(self, Self::Mp3 | Self::Wav)
+        match self {
+            Self::Mp3 | Self::Wav | Self::Flac | Self::Ogg | Self::Opus | Self::Aac => true,
+            Self::Mp4 | Self::Avi | Self::Mkv | Self::WebM | Self::OggVideo => false,
+        }
     }
 
     /// The extensions the kind is known by, lower case.
@@ -48,6 +111,13 @@ impl Kind {
             Self::Wav => &["wav", "wave"],
             Self::Mp4 => &["mp4", "m4v", "m4a", "mov"],
             Self::Avi => &["avi"],
+            Self::Mkv => &["mkv"],
+            Self::WebM => &["webm"],
+            Self::Flac => &["flac"],
+            Self::Ogg => &["ogg", "oga"],
+            Self::Opus => &["opus"],
+            Self::OggVideo => &["ogg"],
+            Self::Aac => &["aac"],
         }
     }
 }
@@ -61,21 +131,64 @@ fn extension(name: &str) -> Option<String> {
     Some(ext.to_ascii_lowercase())
 }
 
+/// The brands of an ISO base media file that holds pictures and no film:
+/// AVIF, HEIC and the general image formats of the same standard, and
+/// Canon's CR3. They begin with the same box as an MP4.
+const PICTURE_BRANDS: [&[u8; 4]; 11] = [
+    b"avif", b"avis", b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"mif1", b"msf1",
+    b"crx ",
+];
+
+/// Whether the file begins as an ISO base media file of a picture brand.
+fn is_picture(sniff: &[u8]) -> bool {
+    sniff.len() >= 12
+        && &sniff[4..8] == b"ftyp"
+        && PICTURE_BRANDS.iter().any(|brand| sniff[8..12] == brand[..])
+}
+
+/// The kind of a file that begins with an ID3 tag: MP3, unless FLAC or AAC
+/// follows the tag. Where the tag, with its cover, is longer than the
+/// bytes at hand, the name decides between the three.
+fn behind_id3(name: &str, sniff: &[u8]) -> Kind {
+    match sniff.get(mp3::id3v2_size(sniff)..) {
+        Some(audio) if audio.starts_with(flac::MAGIC) => Kind::Flac,
+        Some(audio) if aac::frames_at(audio, 0).is_some() => Kind::Aac,
+        Some(audio) if audio.len() >= 4 => Kind::Mp3,
+        _ => match extension(name).as_deref() {
+            Some("flac") => Kind::Flac,
+            Some("aac") => Kind::Aac,
+            _ => Kind::Mp3,
+        },
+    }
+}
+
 /// What the file is, with the score to claim it: 200 for a signature, 150
-/// for MPEG audio frames without a tag, 120 for a known extension on an
-/// empty sniff, 60 for a known extension the content contradicts.
+/// for MPEG or AAC audio frames without a tag, 120 for a known extension on an
+/// empty sniff, 60 for a known extension the content contradicts. A photo
+/// in an MP4's container is no media file, whatever its name.
 #[must_use]
 pub fn detect(name: &str, sniff: &[u8]) -> Option<(Kind, u8)> {
+    if is_picture(sniff) {
+        return None;
+    }
     let by_magic = if sniff.starts_with(b"ID3") {
-        Some((Kind::Mp3, 200))
+        Some((behind_id3(name, sniff), 200))
     } else if sniff.len() >= 12 && &sniff[..4] == b"RIFF" && &sniff[8..12] == b"WAVE" {
         Some((Kind::Wav, 200))
     } else if sniff.len() >= 12 && &sniff[..4] == b"RIFF" && &sniff[8..12] == b"AVI " {
         Some((Kind::Avi, 200))
     } else if sniff.len() >= 12 && &sniff[4..8] == b"ftyp" {
         Some((Kind::Mp4, 200))
+    } else if sniff.starts_with(matroska::MAGIC) {
+        matroska::kind(sniff).map(|kind| (kind, 200))
+    } else if sniff.starts_with(flac::MAGIC) {
+        Some((Kind::Flac, 200))
+    } else if sniff.starts_with(ogg::MAGIC) {
+        Some((ogg::kind(sniff), 200))
     } else if mp3::frames_at(sniff, 0).is_some() {
         Some((Kind::Mp3, 150))
+    } else if aac::frames_at(sniff, 0).is_some() {
+        Some((Kind::Aac, 150))
     } else {
         None
     };
@@ -109,8 +222,9 @@ pub struct Probe {
     pub channels: Option<u16>,
     /// Bit rate in bits per second.
     pub bit_rate: Option<u32>,
-    /// Tags: title, artist, album, …, as key and value rows.
-    pub tags: Vec<(String, String)>,
+    /// Tags: title, artist, album, …, as key and value rows. The key is
+    /// the same in every language, so tags of two sources merge.
+    pub tags: Vec<(Text, String)>,
     /// Embedded cover art, encoded (JPEG or PNG).
     pub cover: Option<Vec<u8>>,
 }
@@ -135,6 +249,10 @@ pub fn read(kind: Kind, bytes: &[u8], file_size: u64) -> Probe {
         Kind::Wav => riff::probe_wav(bytes),
         Kind::Mp4 => mp4::probe(bytes),
         Kind::Avi => riff::probe_avi(bytes),
+        Kind::Mkv | Kind::WebM => matroska::probe(bytes),
+        Kind::Flac => flac::probe(bytes),
+        Kind::Ogg | Kind::Opus | Kind::OggVideo => ogg::probe(bytes, file_size),
+        Kind::Aac => aac::probe(bytes, file_size),
     }
 }
 
@@ -160,6 +278,15 @@ fn le16(b: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_le_bytes([*b.get(at)?, *b.get(at + 1)?]))
 }
 
+/// A count of units, `rate` of them a second, as a time; `None` for a rate
+/// of zero.
+fn seconds(count: u64, rate: u32) -> Option<Duration> {
+    // Samples or frames to seconds; the loss is immaterial.
+    #[allow(clippy::cast_precision_loss)]
+    let seconds = count as f64 / f64::from(rate);
+    Duration::try_from_secs_f64(seconds).ok()
+}
+
 /// `m:ss` or `h:mm:ss`.
 #[must_use]
 pub fn format_duration(d: Duration) -> String {
@@ -176,6 +303,8 @@ pub fn format_duration(d: Duration) -> String {
 pub mod mp3 {
     use std::io::Cursor;
     use std::time::Duration;
+
+    use ext::{Text, t};
 
     use super::{Probe, be32};
 
@@ -309,30 +438,50 @@ pub mod mp3 {
         let mut probe = Probe::default();
         if let Ok(tag) = id3::v1v2::read_from(Cursor::new(bytes)) {
             use id3::TagLike as _;
-            let mut push = |key: &str, value: Option<String>| {
+            let mut push = |key: Text, value: Option<String>| {
                 if let Some(value) = value.filter(|v| !v.trim().is_empty()) {
-                    probe.tags.push((key.to_owned(), value));
+                    probe.tags.push((key, value));
                 }
             };
-            push("Title", tag.title().map(str::to_owned));
-            push("Artist", tag.artist().map(str::to_owned));
-            push("Album", tag.album().map(str::to_owned));
-            push("Album artist", tag.album_artist().map(str::to_owned));
             push(
-                "Year",
+                Text("preview-media-tag-title"),
+                tag.title().map(str::to_owned),
+            );
+            push(
+                Text("preview-media-tag-artist"),
+                tag.artist().map(str::to_owned),
+            );
+            push(
+                Text("preview-media-tag-album"),
+                tag.album().map(str::to_owned),
+            );
+            push(
+                Text("preview-media-tag-album-artist"),
+                tag.album_artist().map(str::to_owned),
+            );
+            push(
+                Text("preview-media-tag-year"),
                 tag.year()
                     .map(|y| y.to_string())
                     .or_else(|| tag.date_recorded().map(|d| d.year.to_string())),
             );
             push(
-                "Track",
+                Text("preview-media-tag-track"),
                 tag.track().map(|t| match tag.total_tracks() {
-                    Some(total) => format!("{t} of {total}"),
+                    Some(total) => {
+                        t!("preview-media-tag-track-of", track = t, total = total)
+                    }
                     None => t.to_string(),
                 }),
             );
-            push("Genre", tag.genre().map(str::to_owned));
-            push("Comment", tag.comments().next().map(|c| c.text.clone()));
+            push(
+                Text("preview-media-tag-genre"),
+                tag.genre().map(str::to_owned),
+            );
+            push(
+                Text("preview-media-tag-comment"),
+                tag.comments().next().map(|c| c.text.clone()),
+            );
             if let Some(ms) = tag.duration() {
                 probe.duration = Some(Duration::from_millis(u64::from(ms)));
             }
@@ -374,6 +523,8 @@ pub mod mp3 {
 pub mod riff {
     use std::time::Duration;
 
+    use ext::{Text, t};
+
     use super::{Probe, le16, le32};
 
     /// Walks the chunks of a RIFF `LIST` or file body, calling `f` with
@@ -394,17 +545,17 @@ pub mod riff {
     }
 
     /// The `INFO` list's tags as rows.
-    fn info_tags(body: &[u8], tags: &mut Vec<(String, String)>) {
+    fn info_tags(body: &[u8], tags: &mut Vec<(Text, String)>) {
         chunks(body, |id, value| {
             let key = match id {
-                b"INAM" => "Title",
-                b"IART" => "Artist",
-                b"IPRD" => "Album",
-                b"ICRD" => "Date",
-                b"IGNR" => "Genre",
-                b"ICMT" => "Comment",
-                b"ISFT" => "Software",
-                b"ICOP" => "Copyright",
+                b"INAM" => Text("preview-media-tag-title"),
+                b"IART" => Text("preview-media-tag-artist"),
+                b"IPRD" => Text("preview-media-tag-album"),
+                b"ICRD" => Text("preview-media-tag-date"),
+                b"IGNR" => Text("preview-media-tag-genre"),
+                b"ICMT" => Text("preview-media-tag-comment"),
+                b"ISFT" => Text("preview-media-tag-software"),
+                b"ICOP" => Text("preview-media-tag-copyright"),
                 _ => return,
             };
             let text = String::from_utf8_lossy(value)
@@ -412,7 +563,7 @@ pub mod riff {
                 .trim()
                 .to_owned();
             if !text.is_empty() {
-                tags.push((key.to_owned(), text));
+                tags.push((key, text));
             }
         });
     }
@@ -430,13 +581,13 @@ pub mod riff {
             tag
         };
         let codec = match tag {
-            1 => format!("PCM {bits}-bit"),
-            3 => format!("PCM {bits}-bit float"),
+            1 => t!("preview-media-pcm", bits = bits),
+            3 => t!("preview-media-pcm-float", bits = bits),
             6 => "A-law".to_owned(),
             7 => "µ-law".to_owned(),
             0x55 => "MPEG Layer III".to_owned(),
             0x2000 => "AC-3".to_owned(),
-            other => format!("WAVE format 0x{other:X}"),
+            other => t!("preview-media-wave-format", number = format!("{other:X}")),
         };
         Some((codec, rate, channels, byte_rate))
     }
@@ -510,7 +661,7 @@ pub mod riff {
             "VP80" => "VP8".to_owned(),
             "VP90" => "VP9".to_owned(),
             "AV01" => "AV1".to_owned(),
-            "" | "DIB" | "RGB" => "Uncompressed".to_owned(),
+            "" | "DIB" | "RGB" => t!("preview-media-uncompressed"),
             other => other.to_owned(),
         }
     }
@@ -600,6 +751,8 @@ pub mod riff {
 /// ISO base media files: the `moov` box and what it holds.
 pub mod mp4 {
     use std::time::Duration;
+
+    use ext::Text;
 
     use super::{Probe, be32};
 
@@ -795,16 +948,17 @@ pub mod mp4 {
 
     fn items(body: &[u8], probe: &mut Probe) {
         boxes(body, |kind, body| {
+            // The cover has no row, and so no key.
             let key = match kind {
-                b"\xA9nam" => "Title",
-                b"\xA9ART" => "Artist",
-                b"\xA9alb" => "Album",
-                b"aART" => "Album artist",
-                b"\xA9day" => "Year",
-                b"\xA9gen" | b"gnre" => "Genre",
-                b"\xA9cmt" => "Comment",
-                b"\xA9too" => "Encoder",
-                b"covr" => "",
+                b"\xA9nam" => Some(Text("preview-media-tag-title")),
+                b"\xA9ART" => Some(Text("preview-media-tag-artist")),
+                b"\xA9alb" => Some(Text("preview-media-tag-album")),
+                b"aART" => Some(Text("preview-media-tag-album-artist")),
+                b"\xA9day" => Some(Text("preview-media-tag-year")),
+                b"\xA9gen" | b"gnre" => Some(Text("preview-media-tag-genre")),
+                b"\xA9cmt" => Some(Text("preview-media-tag-comment")),
+                b"\xA9too" => Some(Text("preview-media-tag-encoder")),
+                b"covr" => None,
                 _ => return,
             };
             boxes(body, |kind, data| {
@@ -812,15 +966,13 @@ pub mod mp4 {
                     return;
                 }
                 let value = &data[8..];
-                if key.is_empty() {
-                    if probe.cover.is_none() {
-                        probe.cover = Some(value.to_vec());
-                    }
-                } else {
+                if let Some(key) = key {
                     let text = String::from_utf8_lossy(value).trim().to_owned();
                     if !text.is_empty() {
-                        probe.tags.push((key.to_owned(), text));
+                        probe.tags.push((key, text));
                     }
+                } else if probe.cover.is_none() {
+                    probe.cover = Some(value.to_vec());
                 }
             });
         });

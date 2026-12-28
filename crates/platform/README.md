@@ -12,7 +12,11 @@ had):
 `Trash` (trash, restore, list, remove, empty; on macOS `list` is Rick's own
 record of what it trashed, `trash.toml` in the config directory, since the
 system keeps the original paths to itself), `OpenWith`, `Properties`,
-`ConfigDir`, `NativeDialogs`, `Clipboard`, `Chrome`, `DragSource` (starting a
+`ConfigDir`, `NativeDialogs`, `Clipboard` (text through `arboard`, and file
+lists in one transaction as the platform's own list and Rick's own type
+together: the Wayland data-control protocol or an X11 selection owner on
+Linux, `CF_HDROP` and `Preferred DropEffect`, `NSPasteboard` file URLs; what
+is read is bounded and checked), `Chrome`, `DragSource` (starting a
 drag other applications receive, from the window `winit` describes through
 its raw handles: an `NSDraggingSession`, OLE's `DoDragDrop` with a `CF_HDROP`,
 a Wayland `wl_data_source`, an XDND source), `DropTarget` (where the cursor
@@ -23,7 +27,12 @@ receives no drops at all, the files themselves through Rick's own
 the system's own flagged as system volumes,
 from `/proc/mounts` and sysfs, `NSFileManager.mountedVolumeURLs`, or
 `GetLogicalDrives`, and ejecting removable media through `udisksctl`,
-`diskutil` or `DeviceIoControl`), `Mount` (which disk-image formats this
+`diskutil` or `DeviceIoControl`; the plugged-in drives nothing has mounted
+and mounting one, through udisks2, since macOS and Windows mount them by
+themselves; and connecting to a network share by its checked
+`ShareAddress`, which the system does: `gio mount` and the shares `GVfs`
+shows on Linux, *mount volume* on macOS, `WNetAddConnection3W` on Windows,
+with the system's own question for the password or the caller's), `Mount` (which disk-image formats this
 OS mounts natively and mounting one through the OS and nothing else:
 `udisksctl loop-setup` for ISO and raw images on Linux, `hdiutil attach`
 for DMG, ISO and raw images on macOS, `Mount-DiskImage` for ISO, VHD and
@@ -32,11 +41,12 @@ unmounts it), `StandardFolders` (XDG user-dirs, the known
 folders, the fixed directories under the macOS home), `RecentlyUsed` (the
 XDG `recently-used.xbel`, Spotlight's last-used dates, the Recent folder's
 shortcuts), `Secrets` (a secret by a stable key in the platform keychain
-through the `keyring` crate: Secret Service, Keychain, Credential Manager;
+through `keyring-core`: Secret Service, Keychain, Credential Manager;
 the fake keeps them in memory) and `SystemFonts` (the files of the desktop's
-UI and monospace fonts: fontconfig's `sans-serif` and `monospace` matches
-through `fc-match`, the San Francisco files, Segoe UI and Consolas; the
-fake answers like the machine it runs on), and `Motion` (the system's
+UI and monospace fonts, and of the UI font's medium weight where that is a
+file of its own: fontconfig's `sans-serif`, `sans-serif:medium` and
+`monospace` matches through `fc-match`, the San Francisco files, Segoe UI
+and Consolas; the fake answers like the machine it runs on), and `Motion` (the system's
 reduce-motion setting, read once from the desktop, which stills Rick's
 loading animations), `SingleInstance` (the endpoint of the one Rick per
 user and config directory: a Unix socket in `$XDG_RUNTIME_DIR` or the
@@ -82,29 +92,23 @@ macOS; `SystemParametersInfoW` on Windows), the
 session bus and hands each call (`ShowItems`, `ShowFolders`,
 `ShowItemProperties`) to the caller's closure, waiting in the queue when
 another file manager owns the name (Linux, through `zbus`; `Unsupported`
-elsewhere), the `process` module that asks whether a console's shell has handed its
-terminal to a job (`/proc/<pid>/stat`, `proc_pidinfo`; Windows cannot say),
-the `loader` module that tells the system's loader where to look for the
-libraries a library links, for the plugin host: on Windows the search of
-the process is limited to the binary's folder, the folders named to it and
-the system's (`SetDefaultDllDirectories`), and a plugin's folder is named
-(`AddDllDirectory`), so that Rick's `PATH` stays as it was; Linux and
+elsewhere), and the `loader` module that tells the system's loader where to
+look for the libraries a library links, for the plugin host: on Windows the
+search of the process is limited to the binary's folder, the folders named to
+it and the system's (`SetDefaultDllDirectories`), and a plugin's folder is
+named (`AddDllDirectory`), so that Rick's `PATH` stays as it was; Linux and
 macOS, where a library says itself where its libraries are, need neither,
-and the `agent` module that opens the SSH
-agent's socket (`SSH_AUTH_SOCK`, or OpenSSH's named pipe on Windows),
-implemented for Linux (XDG trash, `xdg-open`), macOS
-(`NSFileManager`, `open`) and Windows (`IFileOperation`, `ShellExecute`), plus
-a `Fake` for tests. It also owns the
-filesystem fast paths other crates program against: the bulk directory reader
-(`statx`, `getattrlistbulk`, `GetFileInformationByHandleEx`), the native copy
-(`FICLONE`/`copy_file_range`, `clonefile`, `CopyFileExW`), allocated sizes and
-extent sharing, the `VPath` ↔ `Path` conversion and `file://` URIs both
-ways (`paths::from_uri` decodes a `file:///…` or `rick:///…` URI to a
-path of this machine), and `cache_dir`, where Rick keeps what it fetched
-and can fetch again (`$XDG_CACHE_HOME/rick`, `~/Library/Caches/Rick`,
-`%LOCALAPPDATA%\Rick\Cache`). It is the only crate
-allowed `unsafe` and `cfg(target_os)`. It depends on `types` and `runtime`;
-`vfs`, `vfs-local` and the crates above them may depend on it. It also uses
-`raw-window-handle`, `wayland-client` and `x11rb` on Linux, `objc2-app-kit`
-on macOS and the `windows` crate on Windows for the drag and drop halves the
-backend leaves to it, and `zbus` on Linux for the session bus.
+implemented for Linux (XDG trash, `xdg-open`), macOS (`NSFileManager`, `open`)
+and Windows (`IFileOperation`, `ShellExecute`), plus a `Fake` for tests. It
+re-exports `sys`, the plain system calls and pure helpers a plugin links too
+(`fs`, `paths`, `process`, `sevenzip`, `agent`), so the kernel has one door to
+the operating system, and `cache_dir` is where Rick keeps what it fetched and
+can fetch again (`$XDG_CACHE_HOME/rick`, `~/Library/Caches/Rick`,
+`%LOCALAPPDATA%\Rick\Cache`). It and `sys` are the only crates allowed `unsafe`
+and `cfg(target_os)`, but for the plugin host's loader. `lend` answers the
+services an extension may ask for (`ext::Host`) from a platform. It depends on
+`types`, `runtime`, `sys` and `ext`; `vfs`, `vfs-local` and the crates above
+them may depend on it. It also uses `raw-window-handle`, `wayland-client` and
+`x11rb` on Linux, `objc2-app-kit` on macOS and the `windows` crate on Windows
+for the drag and drop halves the backend leaves to it, and `zbus` on Linux for
+the session bus.

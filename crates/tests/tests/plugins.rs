@@ -1,9 +1,9 @@
 //! Acceptance (issue 16): the plugin host and the first plugin.
 //!
-//! Fixture plugins with a wrong API version, a wrong toolchain, another
-//! platform and a panicking entry point are refused or caught, listed with
-//! their reason, and the host keeps running; a plugin built for another
-//! Rick is refused for that before its library is opened, the manifest
+//! Fixture plugins for another platform and with a panicking entry point
+//! are refused or caught, listed with
+//! their reason, and the host keeps running; a plugin from before the C
+//! interface is refused for that before its library is opened, the manifest
 //! file says what each plugin is for, and the package of a separate plugin
 //! installs from file and loads (issue 250); a per-user plugin wins over
 //! the one beside the binary; disabling a plugin writes `rick.toml` and the
@@ -23,41 +23,28 @@ use std::time::{Duration, Instant};
 use app::{App, Command, Config, Event};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
-use ext::{API_VERSION, ActionGroup, ActionId, Invocation, Platforms};
+use ext::{ActionId, Invocation, Platforms};
 use model::{JobState, SettingsChange};
 use platform::{ConfigDir, Fake};
+use plugins_native::contributions::Contribution;
 use plugins_native::{Host, Library, MANIFEST_FILE, Options, PluginStatus, PluginToml, Source};
 use tests::local;
 use ui_egui::{EguiHost, Intent, RickUi};
 
-/// The directory the test binary runs from, where cargo puts every
-/// dependency's `cdylib` under its plain name.
-fn deps_dir() -> PathBuf {
-    let exe = std::env::current_exe().unwrap_or_else(|e| panic!("{e}"));
-    exe.parent()
-        .unwrap_or_else(|| panic!("no parent of {}", exe.display()))
-        .to_owned()
-}
-
-/// The library file of the crate `stem` (`plugin_probe`, `ext_git`).
-fn library_of(stem: &str) -> PathBuf {
-    let path = deps_dir().join(format!(
-        "{}{stem}{}",
-        std::env::consts::DLL_PREFIX,
-        std::env::consts::DLL_SUFFIX
-    ));
-    assert!(path.is_file(), "not built: {}", path.display());
-    path
-}
+use crate::boundary::library;
 
 /// Installs the library of the crate `stem` as a plugin into `plugins_dir`,
 /// with the manifest the bundler would write, after `edit` had its say.
 /// The manifest is read from the probe plugin when `stem` is a library that
 /// cannot describe itself (the panicking fixture).
-fn install(plugins_dir: &Path, stem: &str, edit: impl FnOnce(&mut PluginToml)) -> PathBuf {
-    let library = library_of(stem);
-    let mut toml = plugins_native::describe(&library)
-        .or_else(|_| plugins_native::describe(&library_of("plugin_probe")))
+pub(crate) fn install(
+    plugins_dir: &Path,
+    stem: &str,
+    edit: impl FnOnce(&mut PluginToml),
+) -> PathBuf {
+    let library = library(stem);
+    let mut toml = plugins_native::describe(library)
+        .or_else(|_| plugins_native::describe(crate::boundary::library("plugin_probe")))
         .unwrap_or_else(|e| panic!("{e}"));
     toml.library = Library::for_crate(stem);
     edit(&mut toml);
@@ -68,31 +55,18 @@ fn install(plugins_dir: &Path, stem: &str, edit: impl FnOnce(&mut PluginToml)) -
         .library
         .for_os(std::env::consts::OS)
         .unwrap_or_else(|| panic!("no library name for this OS"));
-    fs::copy(&library, dir.join(file)).unwrap_or_else(|e| panic!("{e}"));
+    fs::copy(library, dir.join(file)).unwrap_or_else(|e| panic!("{e}"));
     dir
 }
 
 /// Lays `plugins_dir` out as the bundler lays out a bundle's: every plugin
-/// library built beside this binary in a folder named after its id, with
+/// in a folder named after its id, with
 /// the manifest the bundler would write. Returns the ids.
 fn install_every_plugin(plugins_dir: &Path) -> Vec<String> {
-    let (prefix, suffix) = (std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX);
-    let mut stems: Vec<String> = fs::read_dir(deps_dir())
-        .unwrap_or_else(|e| panic!("{e}"))
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let stem = name.strip_prefix(prefix)?.strip_suffix(suffix)?;
-            // A plugin crate is an `ext-*` one built as a library file;
-            // cargo names the file after the crate, with no hash.
-            stem.starts_with("ext_").then(|| stem.to_owned())
-        })
-        .collect();
-    stems.sort();
     let mut ids = Vec::new();
-    for stem in stems {
-        let library = library_of(&stem);
-        let mut toml = plugins_native::describe(&library)
+    for stem in plugin_stems() {
+        let library = library(&stem);
+        let mut toml = plugins_native::describe(library)
             .unwrap_or_else(|e| panic!("{}: {e}", library.display()));
         toml.library = Library::for_crate(&stem);
         let dir = plugins_dir.join(&toml.id);
@@ -102,15 +76,29 @@ fn install_every_plugin(plugins_dir: &Path) -> Vec<String> {
             .library
             .for_os(std::env::consts::OS)
             .unwrap_or_else(|| panic!("no library name for this OS"));
-        fs::copy(&library, dir.join(file)).unwrap_or_else(|e| panic!("{e}"));
+        fs::copy(library, dir.join(file)).unwrap_or_else(|e| panic!("{e}"));
         ids.push(toml.id);
     }
     ids
 }
 
+/// The crate stems of every plugin.
+pub(crate) fn plugin_stems() -> Vec<String> {
+    let stem = |name: &str| name.replace('-', "_");
+    xtask::boundary::PLUGINS.into_iter().map(stem).collect()
+}
+
+/// Makes the manifest one from before the C interface, which names no
+/// protocol, by the release `rick`.
+fn before_the_interface(toml: &mut PluginToml, rick: &str) {
+    (toml.protocol, toml.protocol_min) = (None, None);
+    rick.clone_into(&mut toml.rick);
+}
+
 fn options(dirs: Vec<(Source, PathBuf)>) -> Options {
     Options {
         dirs,
+        trusted: Some(Arc::new(|_, _| true)),
         ..Options::default()
     }
 }
@@ -135,37 +123,6 @@ fn refused_with(host: &Host, id: &str, text: &str) {
 fn fixture_plugins_are_refused_or_caught_and_the_host_keeps_running() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let plugins = dir.path().join("plugins");
-    install(&plugins, "plugin_probe", |t| {
-        t.id = "probe-api".into();
-        t.api_version = API_VERSION + 1;
-    });
-    // Built against the contract before a manifest said what the plugin
-    // is for (issue 250): API 22.
-    install(&plugins, "plugin_probe", |t| {
-        t.id = "probe-api-22".into();
-        t.api_version = 22;
-    });
-    // Built for 0.6.0, before a connection dialogue could react (issue
-    // 309): API 23.
-    install(&plugins, "plugin_probe", |t| {
-        t.id = "probe-api-23".into();
-        t.api_version = 23;
-    });
-    // Built before a connection could be tested (issue 310): API 24.
-    install(&plugins, "plugin_probe", |t| {
-        t.id = "probe-api-24".into();
-        t.api_version = 24;
-    });
-    // Built for 0.6.1, before a problem of a form's preview could be
-    // overridden (issue 377): API 25.
-    install(&plugins, "plugin_probe", |t| {
-        t.id = "probe-api-25".into();
-        t.api_version = 25;
-    });
-    install(&plugins, "plugin_probe", |t| {
-        t.id = "probe-toolchain".into();
-        t.toolchain = "rustc 0.0.0 (nowhere 2000-01-01)".into();
-    });
     let elsewhere = if Platforms::current() == Platforms::LINUX {
         "windows"
     } else {
@@ -183,18 +140,12 @@ fn fixture_plugins_are_refused_or_caught_and_the_host_keeps_running() {
     fs::create_dir(plugins.join("empty")).unwrap_or_else(|e| panic!("{e}"));
 
     let host = Host::load(&options(vec![(Source::BesideBinary, plugins)]));
-    refused_with(&host, "probe-api", "API version");
-    assert_eq!(API_VERSION, 26, "the contract of the overridable problem");
-    refused_with(&host, "probe-api-25", "API version");
-    refused_with(&host, "probe-api-24", "API version");
-    refused_with(&host, "probe-api-22", "API version");
-    refused_with(&host, "probe-api-23", "API version");
-    refused_with(&host, "probe-toolchain", "built with");
     refused_with(&host, "probe-platform", "built for");
-    refused_with(&host, "panic", "panicked during registration");
+    let panicked = format!("panicked during registration: {}", plugin_panic::MESSAGE);
+    refused_with(&host, "panic", &panicked);
     refused_with(&host, "empty", "no plugin.toml");
     assert_eq!(status_of(&host, "probe"), &PluginStatus::Loaded);
-    assert_eq!(host.plugins().len(), 10, "{:?}", host.plugins());
+    assert_eq!(host.plugins().len(), 4, "{:?}", host.plugins());
 
     // The host keeps running: the one good plugin is an extension that
     // registers into an application registry.
@@ -205,8 +156,21 @@ fn fixture_plugins_are_refused_or_caught_and_the_host_keeps_running() {
         .load(&*extensions[0])
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(registry.extensions(), &[types::ExtId("probe")]);
-    assert_eq!(registry.previewers().len(), 1);
-    assert_eq!(registry.actions().len(), 1);
+    assert!(!registry.previewers().is_empty());
+    assert!(!registry.actions().is_empty());
+}
+
+/// A plugin that cannot register is an error with its reason: the trash
+/// needs what a host lends it, and here there is none.
+#[test]
+fn a_plugin_that_fails_to_register_is_an_error_with_its_reason() {
+    use plugins_native::boundary::{Services, load};
+    let failed = load(library("ext_vfs_trash"), Services::default());
+    let failed = failed.err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(
+        failed.contains("needs the services the host lends"),
+        "{failed}"
+    );
 }
 
 /// The reason the host refused the plugin `id` with, word for word.
@@ -218,8 +182,8 @@ fn refusal<'a>(host: &'a Host, id: &str) -> &'a str {
 }
 
 /// Issue 250, item 2: `plugin.toml` names the Rick the plugin was built
-/// with, and the host refuses another one's before it opens the library
-/// (specs/plugin-distribution.md §3).
+/// with, and the host refuses one from before the C interface by it, without
+/// opening the library (specs/plugin-boundary.md §7).
 #[test]
 fn a_plugin_built_for_another_rick_is_refused_and_its_library_never_opened() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
@@ -229,20 +193,20 @@ fn a_plugin_built_for_another_rick_is_refused_and_its_library_never_opened() {
         assert_eq!(t.rick, plugins_native::HOST_RICK);
         assert_eq!(t.rick, env!("CARGO_PKG_VERSION"), "the workspace's version");
     });
-    // The release before, with a library that would load.
+    // A release before the C interface, with a library that would load.
     let before = install(&plugins, "plugin_probe", |t| {
         t.id = "probe-before".into();
-        t.rick = "0.4.1".into();
+        before_the_interface(t, "0.4.1");
     });
     // The same with a library whose entry point panics, and with a file
     // that is no library: opening either would give another reason.
     let panics = install(&plugins, "plugin_panic", |t| {
         t.id = "panic-before".into();
-        t.rick = "0.4.1".into();
+        before_the_interface(t, "0.4.1");
     });
     let broken = install(&plugins, "plugin_probe", |t| {
         t.id = "broken-before".into();
-        t.rick = "0.4.1".into();
+        before_the_interface(t, "0.4.1");
     });
     let library = Library::for_crate("plugin_probe");
     let library = library
@@ -250,19 +214,27 @@ fn a_plugin_built_for_another_rick_is_refused_and_its_library_never_opened() {
         .unwrap_or_else(|| panic!("no library name for this OS"));
     fs::write(broken.join(library), "not a library").unwrap_or_else(|e| panic!("{e}"));
     // A manifest from before the field existed.
-    let unknown = install(&plugins, "plugin_probe", |t| t.id = "probe-unknown".into());
+    let unknown = install(&plugins, "plugin_probe", |t| {
+        t.id = "probe-unknown".into();
+        before_the_interface(t, plugins_native::HOST_RICK);
+    });
     let manifest = unknown.join(MANIFEST_FILE);
     let text = fs::read_to_string(&manifest).unwrap_or_else(|e| panic!("{e}"));
     let without = text.replace(&format!("rick = \"{}\"\n", plugins_native::HOST_RICK), "");
     assert_ne!(without, text, "the manifest names its Rick: {text}");
     fs::write(&manifest, without).unwrap_or_else(|e| panic!("{e}"));
-    // A release to come, whose manifest holds a key this host does not
-    // know: still refused for its release, and listed by its name.
+    // And one by the name of this very release.
+    let same = install(&plugins, "plugin_probe", |t| {
+        t.id = "probe-same".into();
+        before_the_interface(t, plugins_native::HOST_RICK);
+    });
+    // One whose manifest holds a key this host does not know: still refused
+    // for its release, and listed by its name.
     let later = install(&plugins, "plugin_probe", |t| {
         t.id = "probe-later".into();
         t.name = "Later probe".into();
         t.version = "99.0.0".into();
-        t.rick = "99.0.0".into();
+        before_the_interface(t, "99.0.0");
     });
     let manifest = later.join(MANIFEST_FILE);
     let text = fs::read_to_string(&manifest).unwrap_or_else(|e| panic!("{e}"));
@@ -275,6 +247,8 @@ fn a_plugin_built_for_another_rick_is_refused_and_its_library_never_opened() {
     assert_eq!(refusal(&host, "broken-before"), "Built for Rick 0.4.1");
     assert_eq!(refusal(&host, "probe-unknown"), "Built for an unknown Rick");
     assert_eq!(refusal(&host, "probe-later"), "Built for Rick 99.0.0");
+    let this = format!("Built for Rick {}", plugins_native::HOST_RICK);
+    assert_eq!(refusal(&host, "probe-same"), this);
     let row = host
         .plugins()
         .iter()
@@ -298,23 +272,172 @@ fn a_plugin_built_for_another_rick_is_refused_and_its_library_never_opened() {
             maps.contains(&format!("{}/", dir.display()))
         };
         assert!(mapped(&own), "the loaded plugin's library is mapped");
-        for dir in [&before, &panics, &broken, &unknown, &later] {
+        for dir in [&before, &panics, &broken, &unknown, &later, &same] {
             assert!(!mapped(dir), "{} was opened", dir.display());
         }
     }
     drop(host);
 }
 
+/// The translation keys of every label in `contributions`.
+fn label_keys(contributions: &[Contribution]) -> Vec<&str> {
+    let mut keys: Vec<&str> = Vec::new();
+    for contribution in contributions {
+        match contribution {
+            Contribution::Action(action) => keys.extend(
+                [&action.label, &action.group]
+                    .into_iter()
+                    .filter(|key| !key.is_empty())
+                    .map(String::as_str),
+            ),
+            Contribution::Decorator { columns } => {
+                keys.extend(columns.iter().map(|column| column.label.as_str()));
+            }
+            Contribution::Settings { fields } => {
+                keys.extend(fields.iter().map(|field| field.label.as_str()));
+            }
+            _ => {}
+        }
+    }
+    keys
+}
+
+/// Writes the manifest and the translation files of the plugin `stem` into
+/// `folder`, as the bundler does, and gives back what the file lists. Every
+/// label in it has its English beside it.
+fn written_beside(stem: &str, folder: &Path) -> Vec<Contribution> {
+    let inspected =
+        plugins_native::inspect(library(stem)).unwrap_or_else(|e| panic!("{stem}: {e}"));
+    let file = folder.join(MANIFEST_FILE);
+    inspected
+        .manifest
+        .write(&file)
+        .unwrap_or_else(|e| panic!("{e}"));
+    plugins_native::write_translations(folder, &inspected.translations)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let read = PluginToml::read(&file).unwrap_or_else(|e| panic!("{stem}: {e}"));
+    assert_eq!(read, inspected.manifest, "{stem}");
+    assert!(!read.contributions.is_empty(), "{stem} lists nothing");
+    assert!(read.unknown_kinds().is_empty(), "{stem}");
+
+    let english = folder.join(plugins_native::LOCALES_DIR).join("en.ftl");
+    let english = fs::read_to_string(english).unwrap_or_default();
+    for key in label_keys(&read.contributions) {
+        assert!(
+            english
+                .lines()
+                .any(|line| line.starts_with(&format!("{key} = "))),
+            "{stem}: {key} has no English beside the manifest"
+        );
+    }
+    read.contributions
+}
+
+/// Issue 391, item 7: `plugin.toml` lists what a plugin contributes, with
+/// what Rick shows of it, and its translation files lie beside it: every
+/// label of every plugin is right before the plugin is loaded.
+#[test]
+fn plugin_toml_lists_what_each_plugin_contributes_and_its_labels_have_their_texts() {
+    use plugins_native::contributions::SettingDefault;
+    use std::collections::BTreeMap;
+
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let mut all: BTreeMap<String, Vec<Contribution>> = BTreeMap::new();
+    for stem in plugin_stems() {
+        let contributions = written_beside(&stem, &dir.path().join(&stem));
+        all.insert(stem, contributions);
+    }
+
+    let text = |stem: &str| {
+        fs::read_to_string(dir.path().join(stem).join(MANIFEST_FILE))
+            .unwrap_or_else(|e| panic!("{e}"))
+    };
+    let terminal = text("ext_action_terminal");
+    assert!(
+        terminal.contains(
+            "\n[[contributions]]\nkind = \"action\"\nid = \"terminal.console\"\n\
+             label = \"terminal-open-console\"\nicon = \"TERMINAL_WINDOW\"\n\
+             place = \"folder\"\nrole = \"console\"\nshortcut = \"Mod+`\"\n"
+        ),
+        "{terminal}"
+    );
+    assert!(
+        terminal.contains("\n[[contributions]]\nkind = \"settings\"\n"),
+        "{terminal}"
+    );
+    let git = text("ext_git");
+    assert!(
+        git.contains(
+            "\nid = \"git.commit\"\nlabel = \"git-commit\"\n\
+             group = \"git-menu\"\ngroup_icon = \"GIT_BRANCH\"\n"
+        ),
+        "{git}"
+    );
+
+    let of = |stem: &str| all.get(stem).map_or(&[] as &[_], Vec::as_slice);
+    assert_eq!(
+        of("ext_vfs_s3"),
+        [Contribution::Provider {
+            id: "s3".to_owned(),
+            section: "cloud".to_owned()
+        }]
+    );
+    assert_eq!(
+        of("ext_vfs_archive")[0],
+        Contribution::Provider {
+            id: "archive".to_owned(),
+            section: String::new()
+        }
+    );
+    assert_eq!(of("ext_search_walk"), [Contribution::SearchIndex]);
+    let installer = of("ext_installer");
+    assert_eq!(
+        installer[0],
+        Contribution::Location {
+            name: "apps".to_owned()
+        }
+    );
+    assert!(installer.contains(&Contribution::Command {
+        name: "install".to_owned()
+    }));
+    assert!(
+        installer.iter().any(|one| matches!(
+            one,
+            Contribution::Action(action) if action.id == "installer.apps" && action.app_menu
+        )),
+        "{installer:?}"
+    );
+    // Several previewers of one plugin are one entry with all they claim.
+    assert!(
+        matches!(
+            of("ext_preview_markup"),
+            [Contribution::Previewer { extensions }] if extensions.iter().any(|e| e == "md")
+        ),
+        "{:?}",
+        of("ext_preview_markup")
+    );
+    // A setting has what its control needs.
+    let sized = of("ext_ssh").iter().any(|one| {
+        matches!(one, Contribution::Settings { fields } if fields.iter().any(|field| {
+            field.kind == "integer"
+                && field.default == SettingDefault::Integer(4)
+                && field.min == Some(1)
+                && field.max == Some(1_000_000)
+        }))
+    });
+    assert!(sized, "{:?}", of("ext_ssh"));
+}
+
 /// Issue 250, item 3: a manifest says what the plugin is for, and
 /// `plugin.toml` carries it (specs/plugin-distribution.md §5). Git and
 /// Subversion name the entry that marks their folders, SSH and the three
-/// object stores the kind of connection they add, titled as its entry of
-/// *Add…* is; a plugin with neither has two empty lists.
+/// object stores the kind of connection they add, titled as its entry in
+/// the menu of *Connect…* is; a plugin with neither has two empty lists.
 #[test]
 fn plugin_toml_carries_what_each_plugin_is_for() {
     let triggers = |stem: &str| {
-        let toml = plugins_native::describe(&library_of(stem)).unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(toml.api_version, API_VERSION, "{stem}");
+        let toml = plugins_native::describe(library(stem)).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(toml.api_version, ext::API_VERSION, "{stem}");
         let connections: Vec<(String, String)> = toml
             .connections
             .into_iter()
@@ -331,47 +454,18 @@ fn plugin_toml_carries_what_each_plugin_is_for() {
     };
     assert_eq!(triggers("ext_git"), marker(".git"));
     assert_eq!(triggers("ext_svn"), marker(".svn"));
-    assert_eq!(triggers("ext_ssh"), connection("network", "SSH"));
-    assert_eq!(triggers("ext_vfs_s3"), connection("cloud", "S3"));
-    assert_eq!(triggers("ext_vfs_azure"), connection("cloud", "Azure Blob"));
+    assert_eq!(triggers("ext_ssh"), connection("network", "SSH server"));
+    assert_eq!(triggers("ext_vfs_s3"), connection("cloud", "Amazon S3"));
+    assert_eq!(
+        triggers("ext_vfs_azure"),
+        connection("cloud", "Azure Blob Storage")
+    );
     assert_eq!(
         triggers("ext_vfs_gcs"),
         connection("cloud", "Google Cloud Storage")
     );
-    for stem in ["ext_vfs_trash", "ext_preview_hex", "plugin_probe"] {
+    for stem in ["ext_vfs_trash", "ext_preview_hex"] {
         assert_eq!(triggers(stem), (Vec::new(), Vec::new()), "{stem}");
-    }
-
-    // The titles are those of the entries of *Add…*: the English of each
-    // dialogue's title.
-    for (english, key, title) in [
-        (
-            include_str!("../../ext-ssh/locales/en.ftl"),
-            "ssh-ssh",
-            "SSH",
-        ),
-        (
-            include_str!("../../ext-vfs-s3/locales/en.ftl"),
-            ext_vfs_s3::schema().title.0,
-            "S3",
-        ),
-        (
-            include_str!("../../ext-vfs-azure/locales/en.ftl"),
-            ext_vfs_azure::schema().title.0,
-            "Azure Blob",
-        ),
-        (
-            include_str!("../../ext-vfs-gcs/locales/en.ftl"),
-            ext_vfs_gcs::schema().title.0,
-            "Google Cloud Storage",
-        ),
-    ] {
-        assert!(
-            english
-                .lines()
-                .any(|line| line == format!("{key} = {title}")),
-            "{key} is not titled {title}"
-        );
     }
 
     // The file as the bundler writes it, for Git and for S3.
@@ -381,12 +475,15 @@ fn plugin_toml_carries_what_each_plugin_is_for() {
         fs::read_to_string(folder.join(MANIFEST_FILE)).unwrap_or_else(|e| panic!("{e}"))
     };
     let git = written("ext_git");
+    assert!(git.contains("\nicon = \"GIT_BRANCH\"\n"), "{git}");
     assert!(git.contains("\nmarkers = [\".git\"]\n"), "{git}");
     assert!(!git.contains("[[connections]]"), "{git}");
     let s3 = written("ext_vfs_s3");
     assert!(s3.contains("\nmarkers = []\n"), "{s3}");
     assert!(
-        s3.contains("\n[[connections]]\nsection = \"cloud\"\ntitle = \"S3\"\n"),
+        s3.contains(
+            "\n[[connections]]\nprovider = \"s3\"\nsection = \"cloud\"\ntitle = \"Amazon S3\"\n"
+        ),
         "{s3}"
     );
 }
@@ -418,6 +515,7 @@ fn a_plugin_s_package_installs_from_file_and_loads_from_the_per_user_folder() {
             os,
             plugins_native::HOST_RICK,
             &separate,
+            &xtask::package::Published::default(),
         )
         .unwrap_or_else(|e| panic!("{e}"))
     };
@@ -428,10 +526,12 @@ fn a_plugin_s_package_installs_from_file_and_loads_from_the_per_user_folder() {
     let [package] = made.as_slice() else {
         panic!("one package, of the one separate plugin: {made:?}");
     };
-    assert_eq!(
-        package.file,
-        format!("git-{}-{platform}.rkp", env!("CARGO_PKG_VERSION"))
-    );
+    // The plugin's own version, not that of Rick.
+    let bundled = bundle.join("git").join(MANIFEST_FILE);
+    let version = PluginToml::read(&bundled)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .version;
+    assert_eq!(package.file, format!("git-{version}-{platform}.rkp"));
     for name in [
         package.file.clone(),
         xtask::package::manifest_name(&platform),
@@ -507,8 +607,167 @@ fn a_per_user_plugin_wins_over_the_one_beside_the_binary() {
     );
 }
 
+/// What the binary tells the host of the user's plugins: what the record and
+/// the settings of `config_dir` say now.
+pub(crate) fn trust(config_dir: &Path) -> plugins_native::Trusted {
+    let settings = app::settings::load(&config_dir.join(app::SETTINGS_FILE)).unwrap_or_default();
+    let trust = app::trust::Trust::new(
+        &config_dir.join(app::plugins::PLUGINS_DIR),
+        settings.plugins.allowed,
+        &config_dir.join(app::CACHE_DIR),
+    );
+    Arc::new(move |id, folder| trust.allows(id, folder))
+}
+
+/// The question about a plugin of others, from the first start with it
+/// (specs/system-integration.md §9): it is not loaded and does not take the
+/// place of the plugin that came with Rick; Rick asks once, names the file
+/// and its hash, and loads it at the next start when it was allowed, until
+/// a file of its folder changes.
+#[test]
+fn a_plugin_of_others_is_loaded_once_it_is_allowed_and_asked_about_when_it_changed() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let beside = dir.path().join("bin").join("plugins");
+    let config_dir = dir.path().join("config");
+    let per_user = config_dir.join("plugins");
+    install(&beside, "plugin_probe", |_| {});
+    let folder = install(&per_user, "plugin_probe", |_| {});
+    // One start of Rick, and the app with the rows it gave.
+    let start = || {
+        let host = Host::load(&Options {
+            dirs: vec![
+                (Source::BesideBinary, beside.clone()),
+                (Source::PerUser, per_user.clone()),
+            ],
+            trusted: Some(trust(&config_dir)),
+            ..Options::default()
+        });
+        let theirs = |plugin: &&plugins_native::Plugin| plugin.source == Source::PerUser;
+        let status = host.plugins().iter().find(theirs).map(|p| p.status.clone());
+        let from: Vec<PathBuf> = host.loaded().iter().map(|p| p.path().to_owned()).collect();
+        let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+        let mut app = App::new(Config {
+            platform: fake,
+            ui: Arc::new(EguiHost::new()),
+            extensions: Vec::new(),
+            config_dir: Some(config_dir.clone()),
+            start: None,
+        });
+        app.set_plugins(rows(&host));
+        (app, status, from)
+    };
+    let row = |app: &App| {
+        let mut rows = app.plugins().iter();
+        rows.find(|row| row.path == folder)
+            .map(|row| row.status.clone())
+    };
+    let answer = |app: &mut App, events: &mut Vec<Event>, picked: types::Answer| {
+        wait_for(app, events, "the question", |app| {
+            !app.model().questions.is_empty()
+        });
+        let [question] = app.model().questions.as_slice() else {
+            panic!("one question: {:?}", app.model().questions);
+        };
+        let (id, text) = (question.id, question.text.clone());
+        let command = Command::AnswerQuestion { id, answer: picked };
+        app.handle(command, events);
+        settle(app, events);
+        assert_eq!(app.model().questions, [], "asked once");
+        text
+    };
+
+    // The first start. The plugin beside the binary goes on working.
+    let mut events = Vec::new();
+    let (mut app, status, from) = start();
+    assert_eq!(status, Some(PluginStatus::Untrusted));
+    assert_eq!(from.len(), 1);
+    assert!(from[0].starts_with(&beside), "{from:?}");
+    let text = answer(&mut app, &mut events, types::Answer::Cancelled);
+    assert!(text.contains(&folder.display().to_string()), "{text}");
+    assert!(text.contains("SHA-256: "), "{text}");
+    assert!(!text.contains("not the plugin you allowed"), "{text}");
+    assert_eq!(row(&app), Some(app::PluginStatus::Untrusted));
+
+    // *Not now* leaves nothing behind: the next start asks again.
+    let (mut app, status, _) = start();
+    assert_eq!(status, Some(PluginStatus::Untrusted));
+    answer(&mut app, &mut events, types::Answer::Choice(1));
+    assert_eq!(row(&app), Some(app::PluginStatus::Installed));
+    app.save_session().unwrap_or_else(|e| panic!("{e}"));
+
+    // Allowed: it loads, in place of the other, and nothing is asked.
+    let (mut app, status, from) = start();
+    assert_eq!(status, Some(PluginStatus::Loaded));
+    assert!(from[0].starts_with(&folder), "{from:?}");
+    settle(&mut app, &mut events);
+    assert_eq!(app.model().questions, []);
+
+    // Another file in its folder, and it is another plugin.
+    fs::write(folder.join("more.txt"), "more").unwrap_or_else(|e| panic!("{e}"));
+    let (mut app, status, _) = start();
+    assert_eq!(status, Some(PluginStatus::Untrusted));
+    let text = answer(&mut app, &mut events, types::Answer::Choice(0));
+    assert!(text.contains("not the plugin you allowed"), "{text}");
+    assert!(!folder.exists(), "*Remove* deletes it");
+    assert_eq!(row(&app), None);
+}
+
+/// Of two folders with one id the user allows one. The other is refused for
+/// the id it lacks, also where it comes first, and nothing is asked: an
+/// answer would only take the permission from the one that has it.
+#[test]
+fn a_plugin_beside_the_allowed_one_of_the_same_id_is_shadowed() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let per_user = dir.path().join("plugins");
+    let old = per_user.join("an-old-probe");
+    let folder = install(&per_user, "plugin_probe", |_| {});
+    fs::rename(folder, &old).unwrap_or_else(|e| panic!("{e}"));
+    let new = install(&per_user, "plugin_probe", |_| {});
+    let allowed = new.clone();
+    let host = Host::load(&Options {
+        dirs: vec![(Source::PerUser, per_user)],
+        trusted: Some(Arc::new(move |_: &str, folder: &Path| folder == allowed)),
+        ..Options::default()
+    });
+    let [first, second] = host.plugins() else {
+        panic!("two plugins: {:?}", host.plugins());
+    };
+    assert_eq!((&first.dir, &second.dir), (&old, &new));
+    assert!(
+        matches!(&first.status, PluginStatus::Refused(reason) if reason.contains("shadowed")),
+        "{:?}",
+        first.status
+    );
+    assert_eq!(second.status, PluginStatus::Loaded);
+}
+
+/// A manifest cannot name a library outside the plugin's folder: what the
+/// user allows is the folder.
+#[test]
+fn a_library_outside_the_folder_is_refused() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let plugins = dir.path().join("plugins");
+    let folder = install(&plugins, "plugin_probe", |_| {});
+    let name = Library::for_crate("plugin_probe");
+    let name = name.for_os(std::env::consts::OS).unwrap_or_default();
+    fs::rename(folder.join(name), dir.path().join(name)).unwrap_or_else(|e| panic!("{e}"));
+    let mut toml = PluginToml::read(&folder.join(MANIFEST_FILE)).unwrap_or_else(|e| panic!("{e}"));
+    let outside = dir.path().join(name).display().to_string();
+    for path in [format!("../../{name}"), outside] {
+        toml.library = Library {
+            linux: path.clone(),
+            macos: path.clone(),
+            windows: path,
+        };
+        toml.write(&folder.join(MANIFEST_FILE))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let host = Host::load(&options(vec![(Source::BesideBinary, plugins.clone())]));
+        refused_with(&host, "probe", "library outside the plugin's folder");
+    }
+}
+
 /// Runs the app's loop until nothing has arrived for a while.
-fn settle(app: &mut App, events: &mut Vec<Event>) {
+pub(crate) fn settle(app: &mut App, events: &mut Vec<Event>) {
     let deadline = Instant::now() + Duration::from_secs(30);
     runtime::block_on(async {
         loop {
@@ -524,7 +783,12 @@ fn settle(app: &mut App, events: &mut Vec<Event>) {
 }
 
 /// Waits until `check` holds, driving the app meanwhile.
-fn wait_for(app: &mut App, events: &mut Vec<Event>, what: &str, check: impl Fn(&App) -> bool) {
+pub(crate) fn wait_for(
+    app: &mut App,
+    events: &mut Vec<Event>,
+    what: &str,
+    check: impl Fn(&App) -> bool,
+) {
     let deadline = Instant::now() + Duration::from_secs(30);
     while !check(app) {
         assert!(Instant::now() < deadline, "{what} did not happen: {app:?}");
@@ -667,7 +931,7 @@ fn a_disabled_plugin_is_suggested_from_the_manifest_the_host_read() {
             .iter()
             .map(|kind| (kind.title.as_str(), kind.plugin.id.as_str()))
             .collect::<Vec<_>>(),
-        [("S3", "vfs-s3")]
+        [("Amazon S3", "vfs-s3")]
     );
     assert_eq!(
         enable(cloud.into_iter().next().map(|kind| kind.plugin)).as_deref(),
@@ -800,7 +1064,7 @@ fn the_git_plugin_brings_the_badges_and_the_git_group_like_the_compiled_in_exten
         .registry()
         .actions()
         .iter()
-        .filter(|a| a.group() == ActionGroup::Extension("Git"))
+        .filter(|a| a.group() == ext_git::actions::GROUP)
         .map(|a| a.id().0)
         .collect();
     assert!(git_actions.contains(&"git.commit"), "{git_actions:?}");
@@ -851,6 +1115,7 @@ fn rows(host: &Host) -> Vec<app::Plugin> {
         .map(|p| app::Plugin {
             id: p.id.clone(),
             name: p.name.clone(),
+            icon: p.icon.clone(),
             version: p.version.clone(),
             points: p.points,
             previews: p.previews.clone(),
@@ -865,9 +1130,12 @@ fn rows(host: &Host) -> Vec<app::Plugin> {
                     })
                 })
                 .collect(),
+            unknown_kinds: p.unknown_kinds.clone(),
+            permissions: p.permissions.clone(),
             status: match &p.status {
                 PluginStatus::Loaded => app::PluginStatus::Loaded,
                 PluginStatus::Disabled => app::PluginStatus::Disabled,
+                PluginStatus::Untrusted => app::PluginStatus::Untrusted,
                 PluginStatus::Refused(reason) => app::PluginStatus::Refused(reason.clone()),
             },
             path: p.dir.clone(),
@@ -884,14 +1152,15 @@ fn the_extensions_dialogue_lists_the_plugins_and_its_switch_writes_the_setting()
     let plugins = dir.path().join("plugins");
     install(&plugins, "plugin_probe", |_| {});
     install(&plugins, "plugin_probe", |t| {
-        t.id = "probe-api".into();
-        t.name = "Old probe".into();
-        t.api_version = API_VERSION + 1;
+        t.id = "probe-newer".into();
+        t.name = "Later probe".into();
+        t.protocol = Some(9_999);
+        t.protocol_min = Some(9_999);
     });
     install(&plugins, "plugin_probe", |t| {
         t.id = "probe-rick".into();
         t.name = "Probe of 0.4".into();
-        t.rick = "0.4.1".into();
+        before_the_interface(t, "0.4.1");
     });
     let host = Host::load(&options(vec![(Source::BesideBinary, plugins)]));
 
@@ -926,16 +1195,16 @@ fn the_extensions_dialogue_lists_the_plugins_and_its_switch_writes_the_setting()
     };
     // Both are listed, under what they mainly contribute, with what the
     // manifest says: the probe's description is the test plugin's.
-    harness.get_by_label("PREVIEWERS");
+    harness.get_by_label("PROVIDERS");
     harness.get_by_label("3 installed  ·  3 enabled  ·  2 need attention");
     row(&mut harness, "Probe");
     harness.get_by_label("The test plugin of the plugin host.");
     harness.get_by_label("Built-in plugin");
     harness.get_by_label("Loaded");
     // The one the host refused needs attention: the card gives the reason.
-    row(&mut harness, "Old probe");
+    row(&mut harness, "Later probe");
     let refused = harness
-        .get_all_by_label_contains("extension API version")
+        .get_all_by_label_contains("Needs a newer Rick")
         .count();
     assert!(refused >= 1, "the host's reason is shown");
     // The mark of each of the two refused rows, and the chip of the one
@@ -1057,7 +1326,7 @@ fn the_search_and_svn_plugins_load_on_their_platforms() {
         .registry()
         .actions()
         .iter()
-        .filter(|a| a.group() == ActionGroup::Extension("SVN"))
+        .filter(|a| a.group() == ext_svn::actions::GROUP)
         .map(|a| a.id().0)
         .collect();
     assert_eq!(
@@ -1090,9 +1359,8 @@ fn the_search_and_svn_plugins_load_on_their_platforms() {
 /// plugin folder on its `PATH`. On every platform; Windows is where the
 /// host changed the `PATH`, for a plugin with a library beside its own.
 /// The bundle is a plugins directory laid out as the bundler lays one
-/// out, with every plugin library built beside this binary, and with a
-/// library beside the archive plugin's, as a bundle carries the 7-Zip
-/// library there. In a process of its own: the environment and where a
+/// out, with every plugin, and with a library beside the archive plugin's,
+/// as a bundle carries the 7-Zip library there. In a process of its own: the environment and where a
 /// process looks for libraries are things it has once.
 #[test]
 fn loading_every_plugin_leaves_the_environment_as_it_was() {

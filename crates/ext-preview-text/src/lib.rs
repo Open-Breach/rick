@@ -11,11 +11,11 @@
 
 use std::sync::Arc;
 
-use ext::Text;
+use ext::i18n::number;
 use ext::{
     API_VERSION, Capabilities, ControlId, ControlValue, Extension, Frame, Icon, InfoSection,
     Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider, Reads, Registry,
-    RenderRequest, TextBlock, TextLayer, Transport, Version, async_trait,
+    RenderRequest, Text, TextBlock, TextLayer, Version, async_trait, t,
 };
 use types::{CancelToken, Entry, Error, ExtId, Location};
 
@@ -71,6 +71,7 @@ impl TextPreview {
                 id: ID,
                 name: "Text preview",
                 description: "Previews plain text in any encoding, large files included, with find.",
+                icon: "FILE_TEXT",
                 version: Version::new(0, 1, 0),
                 api_version: API_VERSION,
                 requires: Capabilities::empty(),
@@ -78,6 +79,7 @@ impl TextPreview {
                 platforms: Platforms::ALL,
                 previews: TEXT_EXTENSIONS,
                 markers: &[],
+                permissions: &[],
                 connections: &[],
                 commands: &[],
             },
@@ -91,7 +93,10 @@ impl Extension for TextPreview {
     }
 
     fn register(&self, reg: &mut Registry) -> Result<(), Error> {
-        reg.translations(&[("en", include_str!("../locales/en.ftl"))]);
+        reg.translations(&[
+            ("en", include_str!("../locales/en.ftl")),
+            ("de", include_str!("../locales/de.ftl")),
+        ]);
         reg.previewer(Arc::new(TextPreviewer));
         Ok(())
     }
@@ -197,6 +202,15 @@ pub fn line_ending(text: &str) -> &'static str {
     }
 }
 
+/// A line ending convention as the user reads it.
+fn line_ending_name(ending: &str) -> String {
+    match ending {
+        "None" => t!("preview-text-line-ending-none"),
+        "Mixed" => t!("preview-text-line-ending-mixed"),
+        name => name.to_owned(),
+    }
+}
+
 /// What the text previewers know about a file, for the pane's File info
 /// section and status bar: shared by the text and code previewers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -248,19 +262,29 @@ impl FileFacts {
             None => format_size(self.bytes_read as u64),
         };
         let mut rows = vec![
-            ("Size".to_owned(), size),
-            ("Encoding".to_owned(), self.encoding.to_owned()),
-            ("Line ending".to_owned(), self.line_ending.to_owned()),
+            (t!("preview-text-size"), size),
+            (t!("preview-text-encoding"), self.encoding.to_owned()),
+            (
+                t!("preview-text-line-ending"),
+                line_ending_name(self.line_ending),
+            ),
             (
                 "BOM".to_owned(),
-                if self.bom { "Yes" } else { "No" }.to_owned(),
+                if self.bom {
+                    t!("preview-text-yes")
+                } else {
+                    t!("preview-text-no")
+                },
             ),
-            ("Lines".to_owned(), self.lines.to_string()),
+            (t!("preview-text-lines"), self.lines.to_string()),
         ];
         if self.truncated {
             rows.push((
-                "Shown".to_owned(),
-                format!("first {} KiB", self.bytes_read / 1024),
+                t!("preview-text-shown"),
+                t!(
+                    "preview-text-first",
+                    size = format!("{} KiB", self.bytes_read / 1024)
+                ),
             ));
         }
         rows
@@ -271,10 +295,10 @@ impl FileFacts {
     pub fn status(&self) -> Vec<String> {
         vec![
             self.encoding.to_owned(),
-            format!(
-                "{}{} lines",
-                self.lines,
-                if self.truncated { "+" } else { "" }
+            t!(
+                "preview-text-line-count",
+                count = self.lines,
+                more = if self.truncated { "+" } else { "" }
             ),
         ]
     }
@@ -290,11 +314,11 @@ pub fn format_size(bytes: u64) -> String {
     if bytes < 1024 {
         format!("{bytes} B")
     } else if value < KIB * KIB {
-        format!("{:.1} KiB", value / KIB)
+        format!("{} KiB", number(value / KIB, 1))
     } else if value < KIB * KIB * KIB {
-        format!("{:.1} MiB", value / (KIB * KIB))
+        format!("{} MiB", number(value / (KIB * KIB), 1))
     } else {
-        format!("{:.2} GiB", value / (KIB * KIB * KIB))
+        format!("{} GiB", number(value / (KIB * KIB * KIB), 2))
     }
 }
 
@@ -365,7 +389,7 @@ impl PreviewDoc for TextDoc {
     }
 
     fn status(&self) -> Vec<String> {
-        let mut status = vec!["Plain text".to_owned()];
+        let mut status = vec![t!("preview-text-plain-text")];
         status.extend(self.facts.status());
         status
     }
@@ -376,10 +400,6 @@ impl PreviewDoc for TextDoc {
 
     fn set_control(&mut self, _id: ControlId, _value: ControlValue) -> Result<(), Error> {
         Err(Error::Unsupported("plain text has no controls of its own"))
-    }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
     }
 }
 
@@ -429,6 +449,11 @@ impl Previewer for TextPreviewer {
 mod tests {
     use super::*;
     use types::{Attrs, EntryId, EntryKind, ProviderId};
+
+    /// Without its messages a lookup answers with the key.
+    fn english() {
+        ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
+    }
 
     fn entry(name: &str) -> Entry {
         Entry {
@@ -488,6 +513,7 @@ mod tests {
 
     #[test]
     fn the_doc_renders_text_and_reports_truncation() {
+        english();
         let mut doc = TextDoc::new(b"one\ntwo\n", true, None);
         assert_eq!(doc.pages(), None);
         let frame = doc
@@ -530,6 +556,7 @@ mod tests {
 
     #[test]
     fn open_reads_a_bounded_window_through_the_provider() {
+        english();
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
         let big = dir.path().join("big.log");
         let line = "0123456789abcdef\n";
@@ -537,7 +564,7 @@ mod tests {
         std::fs::write(&big, &body).unwrap_or_else(|e| panic!("{e}"));
         let fake = Arc::new(platform::Fake::new().unwrap_or_else(|e| panic!("{e}")));
         let provider: Arc<dyn Provider> = Arc::new(vfs_local::LocalProvider::new(fake));
-        let loc = Location::new(vfs_local::PROVIDER_ID, platform::paths::from_path(&big));
+        let loc = Location::new(vfs_local::PROVIDER_ID, sys::paths::from_path(&big));
         let doc = runtime::block_on(TextPreviewer.open(&loc, provider, CancelToken::new()))
             .unwrap_or_else(|e| panic!("{e}"));
         let rows = doc.sections().remove(0).rows;
@@ -554,6 +581,7 @@ mod tests {
 
     #[test]
     fn sections_status_and_controls_describe_the_file() {
+        english();
         let mut doc = TextDoc::new(b"\xEF\xBB\xBFone\r\ntwo\r\n", false, Some(13));
         let section = doc.sections().remove(0);
         assert_eq!(section.icon, Icon::Info);

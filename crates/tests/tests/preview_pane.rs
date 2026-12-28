@@ -7,15 +7,21 @@
 
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use ext::Extension;
+use ext::{
+    Capabilities, ControlId, ControlValue, Extension, Frame, InfoSection, Manifest, Platforms,
+    Points, PreviewControl, PreviewDoc, Previewer, Provider, Registry, RenderRequest, TextLayer,
+    Transport, async_trait,
+};
 use model::SelectionChange;
 use platform::{Clipboard as _, ConfigDir, Fake};
 use tests::{local, media};
+use types::{CancelToken, Entry, Error, ExtId, Location};
 use ui_egui::keys::Intent;
 use ui_egui::{EguiHost, RickUi, icons};
 
@@ -954,6 +960,201 @@ fn an_upright_video_is_letterboxed_and_the_pane_and_its_transport_stay() {
     );
 }
 
+/// A film whose frames are drawn only while the test lets them.
+#[derive(Default)]
+struct Reel {
+    /// Frames asked for, and whether they have to wait.
+    drawn: Mutex<(usize, bool)>,
+    go: Condvar,
+    playing: AtomicBool,
+    torn: AtomicBool,
+}
+
+impl Reel {
+    fn hold(&self, on: bool) {
+        self.drawn.lock().unwrap_or_else(PoisonError::into_inner).1 = on;
+        self.go.notify_all();
+    }
+
+    fn asked_for(&self) -> usize {
+        self.drawn.lock().unwrap_or_else(PoisonError::into_inner).0
+    }
+}
+
+impl Transport for Reel {
+    fn play(&self) {
+        self.playing.store(true, Ordering::SeqCst);
+    }
+    fn pause(&self) {
+        self.playing.store(false, Ordering::SeqCst);
+    }
+    fn seek(&self, _to: Duration) {}
+    fn position(&self) -> Duration {
+        Duration::ZERO
+    }
+    fn duration(&self) -> Option<Duration> {
+        Some(Duration::from_mins(1))
+    }
+    fn playing(&self) -> bool {
+        self.playing.load(Ordering::SeqCst)
+    }
+}
+
+/// Shows it for every file.
+struct Reels {
+    manifest: Manifest,
+    reel: Arc<Reel>,
+}
+
+impl Extension for Reels {
+    fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+    fn register(&self, reg: &mut Registry) -> Result<(), Error> {
+        reg.previewer(Arc::new(Projector(Arc::clone(&self.reel))));
+        Ok(())
+    }
+}
+
+struct Projector(Arc<Reel>);
+
+#[async_trait]
+impl Previewer for Projector {
+    fn id(&self) -> ExtId {
+        ExtId("reels")
+    }
+    fn score(&self, _entry: &Entry, _sniff: &[u8]) -> u8 {
+        250
+    }
+    async fn open(
+        &self,
+        _loc: &Location,
+        _provider: Arc<dyn Provider>,
+        _cancel: CancelToken,
+    ) -> Result<Box<dyn PreviewDoc>, Error> {
+        Ok(Box::new(Shown(Arc::clone(&self.0))))
+    }
+}
+
+struct Shown(Arc<Reel>);
+
+impl PreviewDoc for Shown {
+    fn pages(&self) -> Option<usize> {
+        None
+    }
+    fn render(&mut self, _page: usize, _req: RenderRequest) -> Result<Frame, Error> {
+        let mut drawn = self.0.drawn.lock().unwrap_or_else(PoisonError::into_inner);
+        drawn.0 += 1;
+        let wait = Duration::from_secs(20);
+        let held = self.0.go.wait_timeout_while(drawn, wait, |drawn| drawn.1);
+        drop(held);
+        assert!(!self.0.torn.load(Ordering::SeqCst), "the reel is torn");
+        Ok(Frame::Rgba {
+            width: 4,
+            height: 4,
+            data: vec![255; 64].into(),
+        })
+    }
+    fn text_layer(&self) -> Option<&TextLayer> {
+        None
+    }
+    fn sections(&self) -> Vec<InfoSection> {
+        Vec::new()
+    }
+    fn status(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn controls(&self) -> Vec<PreviewControl> {
+        Vec::new()
+    }
+    fn set_control(&mut self, _id: ControlId, _value: ControlValue) -> Result<(), Error> {
+        Err(Error::Unsupported("no controls"))
+    }
+    fn transport(&self) -> Option<Arc<dyn Transport>> {
+        let reel = Arc::clone(&self.0);
+        Some(reel)
+    }
+}
+
+/// While a frame is drawn on another thread the pane has no document, but
+/// the transport stays in the toolbar and takes a click. It goes with a
+/// document that does not come back.
+#[test]
+fn a_click_on_pause_while_a_frame_is_drawn_is_not_lost() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    fs::write(dir.path().join("film.reel"), b"reel").unwrap_or_else(|e| panic!("{e}"));
+    let reel = Arc::new(Reel::default());
+    let reels = Reels {
+        manifest: Manifest {
+            id: ExtId("reels"),
+            name: "Reels",
+            description: "",
+            icon: "",
+            version: ext::Version::new(0, 1, 0),
+            api_version: ext::API_VERSION,
+            requires: Capabilities::empty(),
+            points: Points::PREVIEWER,
+            platforms: Platforms::ALL,
+            previews: &[],
+            markers: &[],
+            permissions: &[],
+            connections: &[],
+            commands: &[],
+        },
+        reel: Arc::clone(&reel),
+    };
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let size = egui::vec2(1100.0, 700.0);
+    let mut harness = window(&fake, dir.path(), size, 500.0, vec![Arc::new(reels)]);
+    select(&mut harness, "film.reel");
+    let click = |harness: &mut Harness<'_, RickUi>, glyph: &str| {
+        harness.get_by_label(glyph).click();
+        harness.step();
+        harness.step();
+    };
+
+    // The next frame does not end.
+    reel.hold(true);
+    let before = reel.asked_for();
+    click(&mut harness, icons::PLAY);
+    assert!(reel.playing());
+    let until = |harness: &mut Harness<'_, RickUi>, what: &str, done: &dyn Fn(&RickUi) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done(harness.state()) {
+            assert!(Instant::now() < deadline, "{what}");
+            harness.step();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    until(&mut harness, "no frame is asked for", &|_| {
+        reel.asked_for() > before
+    });
+    harness.step();
+    let pane = harness.state().app().model().focused;
+    let slot = harness.state().previews().get(pane);
+    assert!(slot.is_some_and(ui_egui::preview::Slot::rendering));
+    let before = reel.asked_for();
+    click(&mut harness, icons::PAUSE);
+    assert!(!reel.playing(), "the click was lost");
+    // The frame under way is from before the pause, so there is another.
+    reel.hold(false);
+    until(
+        &mut harness,
+        "the picture of the pause is not drawn",
+        &|_| reel.asked_for() > before,
+    );
+
+    reel.torn.store(true, Ordering::SeqCst);
+    click(&mut harness, icons::PLAY);
+    until(&mut harness, "the document came back", &|ui| {
+        let slot = ui.previews().get(pane);
+        slot.is_some_and(|slot| slot.error().is_some())
+    });
+    harness.step();
+    assert!(harness.query_by_label(icons::PLAY).is_none());
+    assert!(harness.query_by_label(icons::PAUSE).is_none());
+}
+
 /// Presses the primary button at `from`, moves to `to` in small steps and
 /// releases.
 fn drag(harness: &mut Harness<'_, RickUi>, from: egui::Pos2, to: egui::Pos2) {
@@ -1434,11 +1635,14 @@ fn a_file_no_previewer_claims_shows_the_centred_card_with_open_with_alone() {
     harness.state_mut().app_mut().set_plugins(vec![app::Plugin {
         id: "preview-abc".to_owned(),
         name: "ABC preview".to_owned(),
+        icon: String::new(),
         version: "0.2.0".to_owned(),
         points: ext::Points::PREVIEWER,
         previews: vec!["abc".to_owned()],
         markers: Vec::new(),
         connections: Vec::new(),
+        unknown_kinds: Vec::new(),
+        permissions: Vec::new(),
         status: app::PluginStatus::Disabled,
         path: dir.path().join("plugins").join("preview-abc"),
         description: String::new(),
@@ -2113,7 +2317,7 @@ fn a_missing_pdfium_shows_the_message_and_browsing_to_it_stores_the_setting() {
         app::Command::ExtSetting {
             ext: ext_preview_pdf::ID.0.to_owned(),
             key: ext_preview_pdf::LIBRARY_SETTING.to_owned(),
-            value: ext::SettingValue::Text(library.display().to_string()),
+            value: ext::Value::Text(library.display().to_string()),
         },
         &mut Vec::new(),
     );
@@ -2154,6 +2358,58 @@ fn a_missing_pdfium_shows_the_message_and_browsing_to_it_stores_the_setting() {
         .and_then(toml::Value::as_str)
         .map_or_else(|| panic!("{text}"), Path::new);
     assert!(written.is_file(), "{}", written.display());
+}
+
+/// The checkerboard: behind a picture that is transparent somewhere, fitted
+/// and at actual pixels, and behind no other.
+#[test]
+fn a_transparent_picture_shows_over_the_checkerboard() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let fixtures =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../ext-preview-image/tests/fixtures");
+    for (from, to) in [("alpha.avif", "clear.avif"), ("plain.avif", "solid.avif")] {
+        fs::copy(fixtures.join(from), dir.path().join(to)).unwrap_or_else(|e| panic!("{e}"));
+    }
+    for (name, alpha) in [("clear.png", 0), ("solid.png", 255)] {
+        let picture = image::RgbaImage::from_pixel(48, 32, image::Rgba([200, 30, 30, alpha]));
+        picture
+            .save(dir.path().join(name))
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let mut harness = window(
+        &fake,
+        dir.path(),
+        egui::vec2(1100.0, 700.0),
+        340.0,
+        previewers(),
+    );
+    // The squares of the darker colour: every second one of 6×4.
+    let squares = |harness: &Harness<'_, RickUi>| -> usize {
+        let dark = ui_egui::theme::scheme_of(&harness.ctx).bg_track;
+        let shapes = &harness.output().shapes;
+        let meshes = shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Mesh(mesh) => Some(mesh),
+            _ => None,
+        });
+        meshes
+            .filter(|m| m.vertices.iter().all(|v| v.color == dark))
+            .map(|m| m.vertices.len() / 4)
+            .sum()
+    };
+    for (name, expected) in [
+        ("clear.avif", 12),
+        ("solid.avif", 0),
+        ("clear.png", 12),
+        ("solid.png", 0),
+    ] {
+        select(&mut harness, name);
+        assert_eq!(squares(&harness), expected, "{name}");
+    }
+    select(&mut harness, "clear.avif");
+    click_in_pane(&mut harness, icons::for_icon(ext::Icon::ActualSize));
+    settle(&mut harness);
+    assert_eq!(squares(&harness), 12, "at actual pixels");
 }
 
 /// Issue 83, *Vector images*: an SVG fills the pane in Fit, rasterised at
@@ -2549,4 +2805,128 @@ fn a_socket_and_a_pipe_show_the_card_and_are_never_read() {
         harness.step();
         std::thread::sleep(Duration::from_millis(2));
     }
+}
+
+/// A window `width` wide on `start` with nothing set about its preview,
+/// sharing `fake` with earlier windows.
+fn plain_window(fake: &Arc<Fake>, start: &Path, width: f32) -> Harness<'static, RickUi> {
+    let host = Arc::new(EguiHost::new());
+    let app = app::App::new(app::Config {
+        platform: fake.clone(),
+        ui: host.clone(),
+        extensions: Vec::new(),
+        config_dir: Some(fake.config_dir()),
+        start: Some(local(start)),
+    });
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(width, 700.0))
+        .with_pixels_per_point(1.0)
+        .build_eframe(move |cc| RickUi::new(app, host, &cc.egui_ctx));
+    settle(&mut harness);
+    harness
+}
+
+/// Opens the preview, or closes it.
+fn toggle_preview(harness: &mut Harness<'_, RickUi>) {
+    let pane = harness.state().app().model().focused;
+    harness.state_mut().queue(Intent::ToggleInspector, pane);
+    settle(harness);
+}
+
+/// The preview pane's rectangle and its share of the main area.
+fn preview_share(harness: &Harness<'_, RickUi>) -> (egui::Rect, f32) {
+    assert!(harness.state().inspector_open());
+    let list = harness.state().app().model().focused;
+    let rects = harness.state().pane_rects();
+    assert_eq!(rects.len(), 2, "{rects:?}");
+    let preview = rects
+        .iter()
+        .find(|(pane, _)| *pane != list)
+        .map_or_else(|| panic!("{rects:?}"), |(_, rect)| *rect);
+    let all: f32 = rects.iter().map(|(_, rect)| rect.width()).sum();
+    (preview, preview.width() / all)
+}
+
+/// The preview opens at a third of the main area in a window of any size,
+/// the file list keeping the other two.
+#[test]
+fn the_preview_opens_at_a_third_of_the_main_area() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    for width in [1200.0, 1900.0] {
+        let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+        let mut harness = plain_window(&fake, dir.path(), width);
+        toggle_preview(&mut harness);
+        let (_, share) = preview_share(&harness);
+        assert!((share - 1.0 / 3.0).abs() < 0.005, "{share} of {width}");
+        let given = harness.state().app().model().settings.preview.share;
+        assert_eq!(given, None, "nobody dragged it");
+    }
+}
+
+/// Once its divider was dragged the preview opens at that share: again in
+/// the same tab, in another tab and after a restart. A window too narrow
+/// for it changes what is shown and not what is remembered.
+#[test]
+fn the_preview_opens_where_its_divider_was_left() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let remembered =
+        |harness: &Harness<'_, RickUi>| harness.state().app().model().settings.preview.share;
+    let mut harness = plain_window(&fake, dir.path(), 1600.0);
+    toggle_preview(&mut harness);
+    let (before, _) = preview_share(&harness);
+
+    let from = egui::pos2(before.left(), before.center().y);
+    harness.hover_at(from);
+    harness.step();
+    harness.drag_at(from);
+    harness.step();
+    for part in [0.5, 1.0] {
+        harness.hover_at(from - egui::vec2(200.0 * part, 0.0));
+        harness.step();
+    }
+    assert_eq!(remembered(&harness), None, "not while it is dragged");
+    harness.drop_at(from - egui::vec2(200.0, 0.0));
+    settle(&mut harness);
+    let (after, share) = preview_share(&harness);
+    assert!(
+        (after.width() - before.width() - 200.0).abs() < 12.0,
+        "{before:?} {after:?}"
+    );
+    let kept = remembered(&harness);
+    assert!(kept.is_some());
+
+    let same = |harness: &Harness<'_, RickUi>, what: &str| {
+        let (_, now) = preview_share(harness);
+        assert!((now - share).abs() < 0.005, "{what}: {now} for {share}");
+    };
+    toggle_preview(&mut harness);
+    toggle_preview(&mut harness);
+    same(&harness, "opened again");
+
+    // Another tab: the preview moves there.
+    let pane = harness.state().app().model().focused;
+    harness.state_mut().queue(Intent::NewTab, pane);
+    settle(&mut harness);
+    assert!(!harness.state().inspector_open(), "a tab without a preview");
+    toggle_preview(&mut harness);
+    same(&harness, "in another tab");
+
+    // A window that leaves the preview no room of that share.
+    harness.set_size(egui::vec2(560.0, 700.0));
+    settle(&mut harness);
+    assert_eq!(remembered(&harness), kept, "the window did that");
+    drop(harness);
+    let text = tests::read_until(&fake.config_dir().join(app::SETTINGS_FILE), |t| {
+        t.contains("share = ")
+    });
+    assert!(text.contains("[preview]\nshare = "), "{text}");
+
+    let mut harness = plain_window(&fake, dir.path(), 1600.0);
+    assert_eq!(remembered(&harness), kept, "after a restart");
+    if harness.state().inspector_open() {
+        toggle_preview(&mut harness);
+    }
+    toggle_preview(&mut harness);
+    same(&harness, "after a restart");
 }

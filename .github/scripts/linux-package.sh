@@ -37,9 +37,9 @@
 #               the file that tells Rick which package manager it came
 #               from (specs/plugin-distribution.md §7).
 #   packages/   `cargo xtask package --release`: the .rkp of every separate
-#               plugin and plugins-linux-<arch>.json. They fit the archive
-#               of this very build and no other, so the job that makes the
-#               archive hands them out with it.
+#               plugin the registry does not have in its version yet, and
+#               plugins-linux-<arch>.json. The job that makes the archive
+#               hands them out with it.
 #   plugin-packages/
 #               The folder of every separate plugin, `<id>/` as the bundle
 #               has it, taken out of the bundle. The workflow makes a deb
@@ -47,13 +47,12 @@
 #               /usr/lib/rick/plugins/<id>/ and depends on the `rick`
 #               package of exactly this version; the release workflow's
 #               call names them (specs/plugin-distribution.md §2,
-#               decision 5). Every target makes its own: a plugin fits the
-#               build it was made with.
+#               decision 5). Every target makes its own: a plugin links the
+#               system libraries of the distribution it was built on.
 #   smoke/      What .github/scripts/linux-smoke.sh needs from this build
 #               to test the package where it is installed: the test
-#               programs pdfium_check and preview_check, which only run
-#               against the libraries they were built with, and two short
-#               videos. They leave as one tar file in
+#               programs pdfium_check and preview_check, two short videos, and in published/ the packages of the registry
+#               for the separate plugins that did not change. They leave as one tar file in
 #               TREBUCHET_SMOKE_FILES, which no release job sees.
 #
 # Before it packages, it checks the bundle the way the release's smoke test
@@ -74,7 +73,7 @@ case "${TREBUCHET_ARCH:-$(uname -m)}" in
     exit 1
     ;;
 esac
-for file in THIRD-PARTY-LICENSES.md third-party.json; do
+for file in THIRD-PARTY-LICENSES.md third-party.json registry-index.json; do
   [ -s "$file" ] || {
     echo "linux-package.sh: no $file: the release's licenses job makes it and the call names its artifact" >&2
     exit 1
@@ -102,14 +101,14 @@ export RICK_SEVENZIP_DIR="$root/target/sevenzip"
 SEVENZIP_SOURCE=build RUNNER_OS=Linux .github/scripts/sevenzip.sh "$RICK_SEVENZIP_DIR"
 
 cargo xtask bundle --release --features ext-preview-media/gstreamer
-cargo xtask package --release
+cargo xtask package --release --published registry-index.json
 
 bundle=target/release/bundle
 packages=target/release/packages
 manifest="$packages/plugins-$platform.json"
 
 # The archive and the `rick` package carry the default set: the separate
-# plugins, the ones the manifest lists a package for, leave the tree. Each
+# plugins, packaged this time or not, leave the tree. Each
 # folder goes where the workflow makes the plugin's own deb or rpm from
 # it, with the modes the `rick` package gives what sits beside the binary:
 # a plugin's folder holds libraries and data, no program. The ZFS plugin's
@@ -117,7 +116,7 @@ manifest="$packages/plugins-$platform.json"
 plugin_packages=target/release/plugin-packages
 rm -rf "$plugin_packages"
 mkdir -p "$plugin_packages"
-for id in $(jq -r '.plugins[].id' "$manifest"); do
+for id in $(cat "$packages/separate.txt"); do
   [ -d "$bundle/plugins/$id" ] || {
     echo "linux-package.sh: no plugins/$id in the bundle to take out" >&2
     exit 1
@@ -177,6 +176,8 @@ else
 fi
 # shellcheck disable=SC2086
 gst-launch-1.0 -q $pattern ! $h264 ! mp4mux ! filesink location="$smoke/sample-h264.mp4"
+# The archive is tested with the plugins of earlier releases as well.
+.github/scripts/published-plugins.sh registry-index.json "$manifest" "$platform" "$smoke/published"
 ls -l "$smoke"
 
 if [ -n "${TREBUCHET_DIST:-}" ]; then
@@ -186,11 +187,12 @@ if [ -n "${TREBUCHET_DIST:-}" ]; then
   # attestation. One tar file, so that the programs keep their mode on the
   # way, named after its job, so that the test knows its own.
   tar --create --file "$TREBUCHET_SMOKE_FILES/rick-${TREBUCHET_VERSION:?}-smoke-${TREBUCHET_TARGET:?}-$platform.tar" \
-    --directory "$smoke" pdfium_check preview_check sample.avi sample-h264.mp4
+    --directory "$smoke" pdfium_check preview_check sample.avi sample-h264.mp4 published
   # The plugin packages and their manifest belong to the archive of this
   # build, so they leave with it, once per architecture.
   if [ "${TREBUCHET_TARBALL:-}" = true ]; then
-    cp "$packages"/*.rkp "$manifest" "$TREBUCHET_DIST/"
+    find "$packages" -name '*.rkp' -exec cp {} "$TREBUCHET_DIST/" \;
+    cp "$manifest" "$TREBUCHET_DIST/"
   fi
   ls -l "$TREBUCHET_DIST" "$TREBUCHET_SMOKE_FILES"
 fi

@@ -5,8 +5,8 @@
 //! The kernel's messages live in `locales/<lang>.ftl` of the repository
 //! and are bundled into the binary by `app`; a plugin bundles its own with
 //! `include_str!` and hands them to [`Registry::translations`] while it
-//! registers. All of them land in one bundle per language here, in this
-//! crate, the dylib the binary and the plugins share, so one lookup serves
+//! registers. All of them land in one bundle per language here, in Rick's
+//! copy of this crate, which a plugin's asks, so one lookup serves
 //! them all. A file of the same name under `locales/` in the configuration
 //! directory overrides the bundled messages key by key
 //! ([`load_overrides`]), which is how a translation is fixed or added
@@ -36,10 +36,10 @@
 //!
 //! [`Registry::translations`]: crate::Registry::translations
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
-use std::sync::{Arc, LazyLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use fluent_bundle::concurrent::FluentBundle;
 use fluent_bundle::{FluentArgs, FluentResource};
@@ -99,6 +99,18 @@ impl Language {
             None => parse(&self.tag, source),
         };
         self.sources.push(resource);
+        self.bundle = None;
+        true
+    }
+
+    /// Puts a bundled source before every other, unless it is there: each
+    /// key another source has keeps that one's message. Says whether
+    /// anything changed.
+    fn add_beneath(&mut self, source: &str) -> bool {
+        if self.sources.iter().any(|r| r.source() == source) {
+            return false;
+        }
+        self.sources.insert(0, parse(&self.tag, source));
         self.bundle = None;
         true
     }
@@ -189,10 +201,45 @@ fn write() -> RwLockWriteGuard<'static, State> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Looks a key up elsewhere; see [`forward`].
+pub type Lookup = Box<dyn Fn(&str, &[(&str, FluentValue<'_>)]) -> String + Send + Sync>;
+
+/// Takes a language and the text of its Fluent file; see [`forward`].
+pub type Add = Box<dyn Fn(&str, &str) + Send + Sync>;
+
+static ELSEWHERE: OnceLock<(Lookup, Add)> = OnceLock::new();
+
+/// Has every [`lookup`] of this copy of the crate, [`t!`](crate::t!)
+/// included, answered by `lookup`, and what [`add_bundled`] adds handed to
+/// `add`, for good: a plugin with a copy of its own asks Rick, which knows
+/// the language in use and the user's own texts. `false` when it was done
+/// before.
+#[must_use]
+pub fn forward(lookup: Lookup, add: Add) -> bool {
+    ELSEWHERE.set((lookup, add)).is_ok()
+}
+
 /// Adds the messages of `source`, a Fluent file's text, to `language`
 /// (`en`, `de`, `pt-BR`): what the kernel and every plugin do at start. A
 /// key given twice takes the later message.
 pub fn add_bundled(language: &str, source: &str) {
+    if let Some((_, add)) = ELSEWHERE.get() {
+        return add(language, source);
+    }
+    register(language, |known| known.add(source));
+}
+
+/// Adds the messages of `source` to `language` for the keys nobody else
+/// gives a message, whenever the others were or will be added: what the
+/// host knows of a plugin that is not loaded. A plugin that is loaded, and
+/// may be newer than the host, keeps its own words.
+pub fn add_beneath(language: &str, source: &str) {
+    register(language, |known| known.add_beneath(source));
+}
+
+/// Changes the messages of `language` with `change`, which says whether it
+/// did, and picks the language in use anew.
+fn register(language: &str, change: impl FnOnce(&mut Language) -> bool) {
     let Ok(tag) = language.parse::<LanguageIdentifier>() else {
         tracing::warn!(
             language,
@@ -201,12 +248,11 @@ pub fn add_bundled(language: &str, source: &str) {
         return;
     };
     let mut state = write();
-    let changed = state
+    let known = state
         .languages
         .entry(tag.to_string())
-        .or_insert_with(|| Language::new(tag))
-        .add(source);
-    if changed {
+        .or_insert_with(|| Language::new(tag));
+    if change(known) {
         renegotiate(&mut state);
     }
 }
@@ -341,6 +387,9 @@ fn message_of(language: &Language, key: &str, args: &FluentArgs<'_>) -> Option<S
 /// English's, else the key itself.
 #[must_use]
 pub fn lookup(key: &str, args: &[(&str, FluentValue<'_>)]) -> String {
+    if let Some((elsewhere, _)) = ELSEWHERE.get() {
+        return elsewhere(key, args);
+    }
     let mut fluent_args = FluentArgs::new();
     for (name, value) in args {
         fluent_args.set(*name, value.clone());
@@ -357,6 +406,56 @@ pub fn lookup(key: &str, args: &[(&str, FluentValue<'_>)]) -> String {
     let mut state = write();
     state.compile();
     state.text(key, &fluent_args)
+}
+
+/// `value` with `decimals` places after the decimal mark of the language
+/// in use, `1.2` in English and `1,2` in German: for a size or a measure
+/// Rick writes itself, not for what a file holds or a program reads.
+///
+/// ```
+/// use ext::i18n;
+///
+/// i18n::add_bundled("en", "decimal-mark = .");
+/// i18n::add_bundled("de", "decimal-mark = ,");
+/// i18n::set_language(Some("de"));
+/// assert_eq!(i18n::number(1.5, 2), "1,50");
+/// assert_eq!(i18n::number_at_most(1.5, 2), "1,5");
+/// assert_eq!(i18n::number_at_most(10.0, 2), "10");
+/// i18n::set_language(Some("en"));
+/// assert_eq!(i18n::number(1.5, 2), "1.50");
+/// ```
+#[must_use]
+pub fn number(value: impl Into<f64>, decimals: usize) -> String {
+    let text = format!("{:.decimals$}", value.into());
+    if text.contains('.') {
+        text.replace('.', &decimal_mark())
+    } else {
+        text
+    }
+}
+
+/// `value` as [`number`] writes it, rounded to `decimals` places and
+/// without the zeros at its end: `118,11`, `1,5`, `10`.
+#[must_use]
+pub fn number_at_most(value: impl Into<f64>, decimals: usize) -> String {
+    let text = format!("{:.decimals$}", value.into());
+    if !text.contains('.') {
+        return text;
+    }
+    match text.trim_end_matches('0').trim_end_matches('.') {
+        "-0" => "0".to_owned(),
+        text => text.replace('.', &decimal_mark()),
+    }
+}
+
+/// What stands before the decimals of a number in the language in use: the
+/// message `decimal-mark`, so a translation brings its own. The point where
+/// nobody wrote one, as in a host from before the message.
+#[must_use]
+pub fn decimal_mark() -> String {
+    const KEY: &str = "decimal-mark";
+    let mark = lookup(KEY, &[]);
+    if mark == KEY { ".".to_owned() } else { mark }
 }
 
 /// A Fluent key that reads as its message every time it is shown: for the
@@ -413,6 +512,23 @@ macro_rules! t {
     };
 }
 
+/// `text` for a label that lives as long as the program, as a
+/// [`PreviewControl`](crate::PreviewControl)'s does: each wording is kept
+/// once, so what is kept is one string per label and language.
+#[must_use]
+pub fn label(text: String) -> &'static str {
+    static KEPT: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
+    let mut kept = KEPT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(known) = kept.get(text.as_str()) {
+        return known;
+    }
+    let text: &'static str = text.leak();
+    kept.insert(text);
+    text
+}
+
 /// Re-exported for the [`t!`](crate::t) macro's arguments.
 pub use fluent_bundle::FluentValue as Value;
 #[doc(hidden)]
@@ -450,6 +566,22 @@ mod tests {
         // A language nobody bundled negotiates to English.
         set_language(Some("xx"));
         assert_eq!(language(), "en");
+        set_language(Some("en"));
+    }
+
+    #[test]
+    fn a_source_beneath_the_others_never_replaces_a_message() {
+        let _turn = turn();
+        // A plugin newer than the host is loaded before the host's own copy
+        // of its file is added.
+        add_bundled("de", "i18n-test-newer = neu");
+        add_beneath("de", "i18n-test-newer = alt\ni18n-test-older = alt");
+        set_language(Some("de"));
+        assert_eq!(lookup("i18n-test-newer", &[]), "neu");
+        assert_eq!(lookup("i18n-test-older", &[]), "alt");
+        // One that is loaded later wins as well.
+        add_bundled("de", "i18n-test-older = neu");
+        assert_eq!(lookup("i18n-test-older", &[]), "neu");
         set_language(Some("en"));
     }
 

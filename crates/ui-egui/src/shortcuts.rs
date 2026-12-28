@@ -310,6 +310,7 @@ impl ShortcutsScreen {
                     }
                 }
                 ui.add_space(12.0);
+                crate::focus::reveal(ui);
             });
     }
 
@@ -341,7 +342,7 @@ impl ShortcutsScreen {
                 ui,
                 pos2(x, head.center().y),
                 &title,
-                FontId::proportional(TEXT_SECONDARY),
+                crate::fonts::medium(TEXT_SECONDARY),
                 scheme.text_secondary,
                 CELL.x,
             );
@@ -399,6 +400,7 @@ impl ShortcutsScreen {
                     let recording = self.rebinding == Some(row.intent);
                     row_ui(ui, row, rows, keys, recording, asked);
                 }
+                crate::focus::reveal(ui);
             });
     }
 
@@ -531,12 +533,11 @@ fn category_icon(category: Category) -> &'static str {
         Category::Panes | Category::List => icons::COLUMNS,
         Category::Search => icons::SEARCH,
         Category::Preview => icons::PREVIEW,
-        Category::Plugin { id, .. } => icons::for_plugin(id.0),
+        Category::Plugin { icon, .. } => icons::declared(icon),
     }
 }
 
-/// A category's name: Rick's own, or the plugin's as its manifest gives
-/// it.
+/// A category's name: Rick's own, or the plugin's.
 fn category_name(category: Category) -> String {
     match category {
         Category::Navigation => t!("shortcuts-navigation"),
@@ -546,7 +547,7 @@ fn category_name(category: Category) -> String {
         Category::Panes | Category::List => t!("shortcuts-panes"),
         Category::Search => t!("shortcuts-search"),
         Category::Preview => t!("shortcuts-preview"),
-        Category::Plugin { name, .. } => name.to_owned(),
+        Category::Plugin { id, name, .. } => crate::plugin_text::name(id.0, name),
     }
 }
 
@@ -554,7 +555,7 @@ fn category_name(category: Category) -> String {
 /// is one.
 fn heading_text(category: Category) -> String {
     match category {
-        Category::Plugin { name, .. } => t!("shortcuts-plugin", name = name),
+        Category::Plugin { .. } => t!("shortcuts-plugin", name = category_name(category)),
         other => category_name(other),
     }
 }
@@ -706,7 +707,7 @@ fn bound_cell(
         let galley = widgets::elided(
             ui,
             &text,
-            FontId::proportional(SMALL),
+            crate::fonts::medium(SMALL),
             scheme.trash_mid_text,
             room,
         );
@@ -795,14 +796,9 @@ fn reset_button(ui: &mut egui::Ui, rect: Rect, row: &Row, changed: bool, asked: 
     }
 }
 
-/// The names of a chord's keys, Mod as the platform's key.
-fn key_names(chord: Shortcut) -> Vec<String> {
-    keys::spelled(chord).split('+').map(str::to_owned).collect()
-}
-
 /// The width the key caps of `chords` take.
 fn caps_width(ui: &egui::Ui, chords: &[Shortcut]) -> f32 {
-    let font = FontId::proportional(SMALL);
+    let font = crate::fonts::medium(SMALL);
     let measure = |text: &str| {
         ui.painter()
             .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
@@ -823,7 +819,7 @@ fn caps_width(ui: &egui::Ui, chords: &[Shortcut]) -> f32 {
         if index > 0 {
             width += 10.0;
         }
-        for (place, name) in key_names(*chord).iter().enumerate() {
+        for (place, name) in keys::names(*chord).iter().enumerate() {
             if place > 0 {
                 width += 3.0 + plus + 3.0;
             }
@@ -841,7 +837,7 @@ fn caps_width(ui: &egui::Ui, chords: &[Shortcut]) -> f32 {
 fn key_caps(ui: &egui::Ui, rect: Rect, chords: &[Shortcut]) -> f32 {
     let scheme = theme::scheme(ui);
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-    let font = FontId::proportional(SMALL);
+    let font = crate::fonts::medium(SMALL);
     let top = rect.center().y - CAP / 2.0;
     let whole = caps_width(ui, chords);
     let ellipsis = painter.layout_no_wrap("…".to_owned(), font.clone(), scheme.text_secondary);
@@ -856,7 +852,7 @@ fn key_caps(ui: &egui::Ui, rect: Rect, chords: &[Shortcut]) -> f32 {
         if index > 0 {
             x += 10.0;
         }
-        for (place, name) in key_names(*chord).iter().enumerate() {
+        for (place, name) in keys::names(*chord).iter().enumerate() {
             let galley = painter.layout_no_wrap(name.clone(), font.clone(), scheme.text_primary);
             let plus = painter.layout_no_wrap(
                 "+".to_owned(),

@@ -6,12 +6,11 @@
 //! extension points. Grouping is by domain, not by point: a Git extension
 //! registers one decorator, several actions and a panel from one manifest.
 //!
-//! The [`Registry`] collects the contributions and refuses a manifest whose
-//! `api_version` is not [`API_VERSION`], so a plugin built against another
-//! contract is reported instead of misbehaving. It is also the extension
-//! context: the host builds it with [`Registry::with_platform`], and an
-//! extension that needs the platform services (the trash, the config
-//! directory, the dialogues) takes them from [`Registry::platform`] while it
+//! The [`Registry`] collects the contributions and refuses an extension that
+//! registers what its manifest does not declare. It is also the extension
+//! context: the host builds it with [`Registry::with_host`], and an
+//! extension that needs the desktop's services (the trash, the config
+//! directory, the secrets) takes them from [`Registry::host`] while it
 //! registers. A provider can serve a virtual location, `rick://<name>`,
 //! through [`Registry::view`]; the kernel's `rick` provider routes the
 //! location's subtree to it.
@@ -24,8 +23,8 @@
 //! use ext::{
 //!     API_VERSION, Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability,
 //!     Capabilities, ColumnDef, DecorateCtx, Decoration, Decorator, Extension, Manifest,
-//!     PanelSection, Platforms, Points, Registry, SettingField, SettingKind, SettingsSchema,
-//!     Shortcut, Text, UiHost, Version, t,
+//!     Field, PanelSection, Platforms, Points, Registry, SettingsSchema, Shortcut, Text, UiHost,
+//!     Version, t,
 //! };
 //! use runtime::JobRunner;
 //! use std::sync::Arc;
@@ -45,8 +44,8 @@
 //! struct Hello;
 //! impl Action for Hello {
 //!     fn id(&self) -> ActionId { ActionId("demo.hello") }
-//!     fn label(&self) -> String { t!("hello-say") }
-//!     fn group(&self) -> ActionGroup { ActionGroup::Extension("Demo") }
+//!     fn label(&self) -> Text { Text("hello-say") }
+//!     fn group(&self) -> ActionGroup { ActionGroup::Core }
 //!     fn default_shortcut(&self) -> Option<Shortcut> { None }
 //!     fn availability(&self, _ctx: &ActionCtx) -> Availability { Availability::Enabled }
 //!     fn run(&self, _ctx: ActionCtx, _jobs: &JobRunner, _ui: &dyn UiHost) -> Result<ActionOutcome, Error> {
@@ -66,22 +65,19 @@
 //!         reg.action(Arc::new(Hello));
 //!         reg.settings(SettingsSchema {
 //!             ext: self.0.id,
-//!             fields: vec![SettingField {
-//!                 key: "greeting",
-//!                 label: Text("greeting"),
-//!                 kind: SettingKind::Text { default: "hello".into() },
-//!             }],
+//!             fields: vec![Field::text("greeting", Text("greeting"), "hello", "")],
 //!         });
 //!         Ok(())
 //!     }
 //! }
 //!
-//! let manifest = |api_version| Manifest {
+//! let demo = Demo(Manifest {
 //!     id: ExtId("demo"),
 //!     name: "Demo",
 //!     description: "",
+//!     icon: "",
 //!     version: Version::new(0, 1, 0),
-//!     api_version,
+//!     api_version: API_VERSION,
 //!     requires: Capabilities::empty(),
 //!     points: Points::DECORATOR | Points::ACTION,
 //!     platforms: Platforms::ALL,
@@ -89,46 +85,48 @@
 //!     markers: &[],
 //!     connections: &[],
 //!     commands: &[],
-//! };
+//!     permissions: &[],
+//! });
 //!
 //! let mut registry = Registry::new();
-//! registry.load(&Demo(manifest(API_VERSION))).unwrap();
+//! registry.load(&demo).unwrap();
 //! assert_eq!(registry.decorators().len(), 1);
 //! assert_eq!(registry.actions().len(), 1);
 //! assert_eq!(registry.settings_schemas().len(), 1);
 //! assert_eq!(registry.extensions(), &[ExtId("demo")]);
 //! assert_eq!(registry.points(), Points::DECORATOR | Points::ACTION);
 //!
-//! // A manifest from another contract version is refused, and so is a
-//! // second load of the same id.
-//! assert!(matches!(registry.load(&Demo(manifest(API_VERSION + 1))), Err(Error::Unsupported(_))));
-//! assert!(matches!(registry.load(&Demo(manifest(API_VERSION))), Err(Error::Unsupported(_))));
+//! // A second load of the same id is refused.
+//! assert!(matches!(registry.load(&demo), Err(Error::Unsupported(_))));
 //! assert_eq!(registry.actions().len(), 1);
 //! ```
 
 use std::fmt;
 use std::sync::Arc;
 
-use platform::Platform;
 use runtime::Prompts;
 use semver::Version;
 use types::{Error, ExtId};
 
-use crate::action::Action;
+use crate::action::{Action, ActionRole};
 use crate::cli::{CliCommand, CommandSpec};
 use crate::connection::Connector;
 use crate::decorator::Decorator;
+use crate::field::{Field, Value};
+use crate::host::Host;
 use crate::preview::Previewer;
 use crate::provider::{Capabilities, Provider};
 use crate::search::SearchIndex;
 
 /// Version of the extension contract: the traits in this crate and the
-/// manifest format. Any breaking change bumps it.
+/// manifest format. Any breaking change bumps it. It is information: whether
+/// a plugin loads is for the protocol of the C interface to say
+/// (specs/plugin-boundary.md §8).
 ///
 /// History: 1 the first contract; 2 `PreviewDoc::info` became `sections`,
 /// with `status`, `controls` and `set_control` added; 3 [`Manifest`] gained
 /// `points` and `platforms`, and plugin libraries gained their entry point
-/// ([`plugin`](mod@crate::plugin)) and their manifest file; 4
+/// and their manifest file; 4
 /// `PreviewDoc` gained `content` (file listings, grids and documents the
 /// UI lays out), `Transport` gained volume, speed, frame step and loop,
 /// and `Icon` gained `Rendered` (QUESTIONS.md 103); 5 `Filter` gained
@@ -137,7 +135,7 @@ use crate::search::SearchIndex;
 /// 6 `UiHost` gained `form`, `ActionOutcome` gained `Select` and `View`,
 /// `ActionCtx` gained `other`, `LinkKind` gained `Junction` and `Shortcut`
 /// with their capabilities, `JobCtx` gained `conflicts`, and settings gained
-/// [`SettingValue`] (QUESTIONS.md 123–126); 7 `Provider` gained `transfer`
+/// `SettingValue` (QUESTIONS.md 123–126); 7 `Provider` gained `transfer`
 /// behind `NATIVE_TRANSFER`, `Capabilities` gained `REMOTE`, and the registry
 /// takes a [`Connector`] per network provider (QUESTIONS.md 135–137); 8
 /// `PreviewControl` gained `Pointer` (a drag, the wheel or a double-click
@@ -193,13 +191,13 @@ use crate::search::SearchIndex;
 /// [`Decorator`] gained `offers_timelines` and `timeline`, both defaulted;
 /// 21 a provider's files can open from where they lie (#156):
 /// [`Provider`] gained `local_path`, defaulted; 22 a form field can take
-/// its value from the clipboard (#221): [`Field`](crate::Field) gained
+/// its value from the clipboard (#221): [`Field`] gained
 /// `clipboard`, the rule `Field::from_clipboard` sets; 23 a manifest says
 /// what the plugin is for (#250, specs/plugin-distribution.md §5):
 /// [`Manifest`] gained `markers`, the names of an entry that make a folder
 /// the plugin's business, and `connections`, the
-/// [`ConnectionSpec`](crate::ConnectionSpec)s of what it adds to *Add…* in
-/// the side panel; with `previews` they are the plugin's triggers, and
+/// [`ConnectionSpec`](crate::ConnectionSpec)s of what it adds to
+/// *Connect…* in the side panel; with `previews` they are the plugin's triggers, and
 /// `plugin.toml` carries all three; 24 a connection dialogue can react
 /// while the user types (#309, specs/s3-connection.md *Extension point*):
 /// [`Connector`] gained `react`, defaulted, which is
@@ -218,8 +216,55 @@ use crate::search::SearchIndex;
 /// [`PreviewRow`](crate::PreviewRow) gained `overridable`, `false` by
 /// default, and a form's [`Values`](crate::Values) answer `anyway` once
 /// the user confirmed with the caution button the UI offers for such
-/// problems.
-pub const API_VERSION: u32 = 26;
+/// problems; 27 an extension declares what Rick used to guess (#391,
+/// specs/plugin-boundary.md §7): [`Manifest`] gained `icon`, a
+/// [`ConnectionSpec`](crate::ConnectionSpec) its `provider`, and a job its
+/// [`JobKind`](crate::JobKind) through [`JobTitle`](crate::JobTitle); and
+/// `Provider::source_properties` with
+/// [`SourceProperties`](crate::SourceProperties) took the place of
+/// `remote_preview_cap` and `remote_preview_always`; an [`Action`] gained
+/// `icon` and `menu_place`, its `label` is a [`Text`](crate::Text) key, and
+/// [`ActionGroup::Extension`](crate::ActionGroup::Extension) carries the
+/// submenu's label and icon; `plugin.toml` lists everything a plugin
+/// contributes, by the [`CONTRIBUTION_KINDS`]; and one [`Field`] describes
+/// a setting, a connection's field and a form's, in place of a type for
+/// each, with [`Value`] in place of the settings' own. 27 also
+/// has files on the system's clipboard, network shares and an item that
+/// fails (#396):
+/// `platform::Clipboard` gained `set_files`, `files`, `holds_files` and
+/// `clear_files`, `platform::Volumes` gained `unmounted_volumes`,
+/// `mount_volume`, `connect_share` and `disconnect_share`,
+/// `platform::SystemFonts` gained `fallback_fonts`, and `types::Conflict`
+/// gained `failure`, what a job asks about an item it could not copy, move
+/// or delete; and [`Provider::rename`] has to refuse a target that is taken
+/// with an `AlreadyExists` I/O error; 28 a preview can have several parts
+/// (#401): `PreviewControl` gained `Choice`, one of a list by name, and may
+/// gain more (`#[non_exhaustive]`), and `ControlValue` gained `Choice` with
+/// the part picked and a cancel token, so it is no longer `Copy`; 29 a
+/// document may have a picture of its own for the Icons view (#403):
+/// `PreviewDoc` gained `thumbnail`, which is its first page unless it says
+/// otherwise; 30 the host's services (#391): [`Host`], the short list of
+/// what an extension may ask of the desktop, took the place of the whole of `platform`, which
+/// `ext` no longer re-exports, so what 27 names of `platform` is out of the
+/// contract again. [`Registry::with_host`] and [`Registry::host`] lend it,
+/// and the plain system calls (paths, `fs`, `process`, the 7-Zip binding,
+/// the SSH agent's socket) are the crate `sys`; and an action says with
+/// [`Action::role`] what Rick hands over to it, a rename of several
+/// entries, the console of a script, the start of a program or a restore
+/// from the Trash, where Rick looked for it by its id; `Invocation` gained
+/// `Script`, for the script a console is opened to run; and playback is an
+/// object of its own (#393):
+/// [`PreviewDoc::transport`](crate::PreviewDoc::transport) gives an
+/// `Arc<dyn Transport>` that can be used while a frame is drawn, or nothing
+/// without being written, and
+/// [`Transport`](crate::Transport) takes `&self` throughout; and a search
+/// index says with [`SearchIndex::on_change`] when it came or went, and a
+/// connector with [`Connector::on_change`] when a connection was opened or
+/// closed; and an extension declares what it uses, [`Manifest::permissions`]
+/// (#394); 31 the entry point of a library that shared this crate with Rick
+/// is gone (#395), the module `plugin`, and with it what the registry kept
+/// for it: `failure`, and which copy of this crate it was from.
+pub const API_VERSION: u32 = 31;
 
 bitflags::bitflags! {
     /// The extension points an extension fills, as its manifest declares
@@ -270,6 +315,22 @@ impl Points {
             .map(|(point, _)| *point)
     }
 }
+
+/// The kinds of contribution an extension can make, as `plugin.toml` names
+/// them. They say more than [`Points`]: a virtual location is a kind of its
+/// own, and so are the subcommands and the settings, which fill no point.
+/// Rick passes over a kind that is not here and names it in the Extensions
+/// dialogue.
+pub const CONTRIBUTION_KINDS: [&str; 8] = [
+    "provider",
+    "location",
+    "decorator",
+    "action",
+    "previewer",
+    "search-index",
+    "command",
+    "settings",
+];
 
 impl fmt::Display for Points {
     /// The names, comma-separated; `none` for no point at all.
@@ -348,12 +409,20 @@ impl fmt::Display for Platforms {
 pub struct Manifest {
     /// Unique id, also the name of the extension's settings file.
     pub id: ExtId,
-    /// Human-readable name.
+    /// Human-readable name, in English. In another language the extension's
+    /// message `plugin-<id>-name` stands for it.
     pub name: &'static str,
     /// What the extension does, in a sentence or two of plain English:
     /// the text under its name in the Extensions dialogue, and
-    /// `description` in `plugin.toml`. Empty for one that says nothing.
+    /// `description` in `plugin.toml`. Empty for one that says nothing. In
+    /// another language the message `plugin-<id>-description` stands for it.
     pub description: &'static str,
+    /// The icon Rick shows beside the extension's name, by the name the
+    /// Phosphor icon set gives it (`"GIT_BRANCH"`), as `places.toml` stores
+    /// a place's. Rick knows the icons a place can be given and a few more,
+    /// the kinds of file and the tools; empty, or a name this Rick does not
+    /// know, shows the puzzle piece.
+    pub icon: &'static str,
     /// The extension's own version.
     pub version: Version,
     /// The [`API_VERSION`] the extension was built against.
@@ -381,9 +450,11 @@ pub struct Manifest {
     /// (specs/plugin-distribution.md §5). Empty for an extension no folder
     /// calls for.
     pub markers: &'static [&'static str],
-    /// The kinds of connection the extension adds to *Add…* in the side
-    /// panel, each with its section and its title; `plugin.toml` carries
-    /// them as `[[connections]]`. Empty for an extension that adds none.
+    /// The kinds of connection the extension adds to *Connect…* in the
+    /// side panel, each with its provider, its section and its title;
+    /// `plugin.toml` carries them as `[[connections]]`. They say in which
+    /// section Rick lists what a provider has at its root
+    /// ([`Registry::section_of`]). Empty for an extension that adds none.
     pub connections: &'static [crate::ConnectionSpec],
     /// The subcommands of the `rick` command line the extension provides
     /// (`rick <name> <args…>`), each with its help line: what `rick
@@ -391,99 +462,32 @@ pub struct Manifest {
     /// registry refuses a [`CliCommand`] whose name is
     /// not declared here. Empty for an extension without commands.
     pub commands: &'static [CommandSpec],
-}
-
-/// How a setting is edited and stored.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SettingKind {
-    /// A checkbox.
-    Bool {
-        /// Value when unset.
-        default: bool,
-    },
-    /// A text field.
-    Text {
-        /// Value when unset.
-        default: String,
-    },
-    /// A whole number within bounds.
-    Integer {
-        /// Value when unset.
-        default: i64,
-        /// Smallest accepted value.
-        min: i64,
-        /// Largest accepted value.
-        max: i64,
-    },
-    /// One of a fixed list.
-    Choice {
-        /// The options, shown in order.
-        options: Vec<&'static str>,
-        /// Index into `options` when unset.
-        default: usize,
-    },
-}
-
-/// The stored value of a setting, as the extension's TOML file holds it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SettingValue {
-    /// A checkbox.
-    Bool(bool),
-    /// A text field.
-    Text(String),
-    /// A whole number.
-    Integer(i64),
-    /// The chosen option of a choice, by its text.
-    Choice(String),
-}
-
-impl SettingKind {
-    /// The value a setting has when its file does not name one.
-    #[must_use]
-    pub fn default_value(&self) -> SettingValue {
-        match self {
-            Self::Bool { default } => SettingValue::Bool(*default),
-            Self::Text { default } => SettingValue::Text(default.clone()),
-            Self::Integer { default, .. } => SettingValue::Integer(*default),
-            Self::Choice { options, default } => SettingValue::Choice(
-                options
-                    .get(*default)
-                    .or(options.first())
-                    .map_or_default(|o| (*o).to_owned()),
-            ),
-        }
-    }
-}
-
-/// One setting of an extension.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SettingField {
-    /// Key in the extension's TOML file.
-    pub key: &'static str,
-    /// Label in the Settings screen: a Fluent key, read live.
-    pub label: crate::Text,
-    /// How it is edited.
-    pub kind: SettingKind,
+    /// What the extension uses, by the names of [`crate::permission`]: the
+    /// user reads it before a plugin of others is loaded. Nothing enforces
+    /// it (specs/system-integration.md §9).
+    pub permissions: &'static [&'static str],
 }
 
 /// The values of the settings extensions declare ([`SettingsSchema`]), as
 /// the host keeps them in each extension's own TOML file: how an extension
 /// reads and writes its own settings while it runs (issue 50: a previewer
 /// stores the path of the third-party library it found). The registry
-/// lends it like the platform services ([`Registry::settings_store`]); an
+/// lends it like its other services ([`Registry::settings_store`]); an
 /// extension keeps the handle from `register` and asks lazily, since the
 /// values are read after every extension has declared its schema.
 pub trait SettingsStore: Send + Sync {
     /// The value of `key` of the extension `ext`: the file's, else the
-    /// schema's default; `None` when no schema declares it.
-    fn get(&self, ext: ExtId, key: &str) -> Option<SettingValue>;
+    /// schema's default; `None` when no schema declares it. A choice is
+    /// the index of its option, which the file holds by its text.
+    fn get(&self, ext: ExtId, key: &str) -> Option<Value>;
 
     /// Stores `value` for `key` of `ext` and writes the extension's file.
     ///
     /// # Errors
     ///
-    /// The I/O error of writing the file.
-    fn set(&self, ext: ExtId, key: &str, value: SettingValue) -> Result<(), Error>;
+    /// The I/O error of writing the file; `Error::Unsupported` for a
+    /// choice that is none of the options the schema gives `key`.
+    fn set(&self, ext: ExtId, key: &str, value: Value) -> Result<(), Error>;
 }
 
 /// The settings an extension exposes; rendered in the Settings screen and
@@ -492,8 +496,10 @@ pub trait SettingsStore: Send + Sync {
 pub struct SettingsSchema {
     /// The extension the settings belong to.
     pub ext: ExtId,
-    /// The settings, in display order.
-    pub fields: Vec<SettingField>,
+    /// The settings, in display order: texts, numbers, checkboxes and
+    /// choices, labelled by Fluent keys. [`Registry::load`] refuses any
+    /// other kind; the file is plain text, no place for a secret.
+    pub fields: Vec<Field>,
 }
 
 /// A packaged feature: a manifest and what it contributes.
@@ -511,31 +517,18 @@ pub trait Extension: Send + Sync + 'static {
     fn register(&self, reg: &mut Registry) -> Result<(), Error>;
 }
 
-/// A static whose address tells this copy of the kernel from any other: a
-/// plugin that carries its own copy of `ext` sees another address than the
-/// host's registry records (QUESTIONS.md 81).
-static KERNEL: [u8; 1] = [1];
-
-/// The address of this copy of the kernel.
-#[inline(never)]
-pub(crate) fn kernel_id() -> usize {
-    std::ptr::from_ref(&KERNEL) as usize
-}
-
-/// Collects contributions from extensions, and carries the platform
-/// services the host lends them.
+/// Collects contributions from extensions, and carries the services the
+/// host lends them.
+#[derive(Default)]
 pub struct Registry {
-    /// The kernel the registry was created in, as [`kernel_id`] gives it.
-    kernel: usize,
-    /// The platform services of the host, when it lent them.
-    platform: Option<Arc<dyn Platform>>,
+    /// The services of the host, when it lent them.
+    host: Option<Arc<dyn Host>>,
     /// The question queue of the host, when it lent one.
     prompts: Option<Arc<Prompts>>,
     /// The settings values of the host, when it lent them.
     settings_store: Option<Arc<dyn SettingsStore>>,
     extensions: Vec<ExtId>,
     manifests: Vec<Manifest>,
-    failure: Option<String>,
     providers: Vec<Arc<dyn Provider>>,
     /// Virtual locations, `rick://<name>`, by name.
     views: Vec<(String, Arc<dyn Provider>)>,
@@ -548,44 +541,22 @@ pub struct Registry {
     settings: Vec<SettingsSchema>,
     /// The plugin subcommands of the command line.
     commands: Vec<Arc<dyn CliCommand>>,
-}
-
-impl Default for Registry {
-    fn default() -> Self {
-        Self {
-            kernel: kernel_id(),
-            platform: None,
-            prompts: None,
-            settings_store: None,
-            extensions: Vec::new(),
-            manifests: Vec::new(),
-            failure: None,
-            providers: Vec::new(),
-            views: Vec::new(),
-            connectors: Vec::new(),
-            decorators: Vec::new(),
-            actions: Vec::new(),
-            previewers: Vec::new(),
-            search_indexes: Vec::new(),
-            settings: Vec::new(),
-            commands: Vec::new(),
-        }
-    }
+    translations: Vec<(&'static str, &'static str)>,
 }
 
 impl Registry {
-    /// An empty registry without platform services: for tests and for
+    /// An empty registry without the host's services: for tests and for
     /// extensions that need none.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// An empty registry lending `platform` to the extensions it loads.
+    /// An empty registry lending `host` to the extensions it loads.
     #[must_use]
-    pub fn with_platform(platform: Arc<dyn Platform>) -> Self {
+    pub fn with_host(host: Arc<dyn Host>) -> Self {
         Self {
-            platform: Some(platform),
+            host: Some(host),
             ..Self::default()
         }
     }
@@ -616,14 +587,14 @@ impl Registry {
         self.settings_store.as_ref()
     }
 
-    /// The platform services the host lent, for an extension's `register`:
-    /// the trash, open-with, the config directory, the native dialogues.
+    /// The services the host lent, for an extension's `register`: the
+    /// trash, the secrets, the config directory and the rest of [`Host`].
     /// `None` in a registry built with [`new`](Self::new); an extension
     /// that cannot do without them fails its registration with
     /// `Error::Unsupported` and says so.
     #[must_use]
-    pub fn platform(&self) -> Option<&Arc<dyn Platform>> {
-        self.platform.as_ref()
+    pub fn host(&self) -> Option<&Arc<dyn Host>> {
+        self.host.as_ref()
     }
 
     /// The question queue the host lent, for an extension's `register`.
@@ -634,44 +605,24 @@ impl Registry {
         self.prompts.as_ref()
     }
 
-    /// Whether the registry was created by this copy of the kernel: `false`
-    /// when a plugin carrying its own copy of `ext` looks at a host's
-    /// registry, or the other way round.
-    #[must_use]
-    pub fn shares_kernel(&self) -> bool {
-        self.kernel == kernel_id()
-    }
-
-    /// A registry that claims another kernel, for the tests of the check.
-    #[cfg(test)]
-    pub(crate) fn from_another_kernel() -> Self {
-        Self {
-            kernel: kernel_id().wrapping_add(1),
-            ..Self::default()
-        }
-    }
-
     /// Checks the manifest and lets the extension register.
     ///
     /// # Errors
     ///
-    /// `Error::Unsupported` when the manifest's `api_version` is not
-    /// [`API_VERSION`], an extension with the same id is already loaded, or
-    /// the extension registered a contribution to a point its manifest does
-    /// not declare; otherwise whatever [`Extension::register`] returns. In
-    /// every failing case nothing the extension registered is kept.
+    /// `Error::Unsupported` when an extension with the same id is already
+    /// loaded, or the extension registered a contribution to a point, or a
+    /// command, its manifest does not declare; `Error::Extension` when a setting is of a
+    /// kind the settings do not have
+    /// ([`FieldKind::is_setting`](crate::FieldKind::is_setting)); otherwise
+    /// whatever [`Extension::register`] returns. In every failing case
+    /// nothing the extension registered is kept.
     pub fn load(&mut self, ext: &dyn Extension) -> Result<(), Error> {
         let manifest = ext.manifest();
-        if manifest.api_version != API_VERSION {
-            return Err(Error::Unsupported(
-                "extension built against another extension API version",
-            ));
-        }
         if self.extensions.contains(&manifest.id) {
             return Err(Error::Unsupported("extension id already loaded"));
         }
         let mut staging = Registry {
-            platform: self.platform.clone(),
+            host: self.host.clone(),
             prompts: self.prompts.clone(),
             settings_store: self.settings_store.clone(),
             ..Registry::default()
@@ -691,6 +642,21 @@ impl Registry {
                 "extension registered a command its manifest does not declare",
             ));
         }
+        if let Some(field) = staging
+            .settings
+            .iter()
+            .flat_map(|schema| &schema.fields)
+            .find(|field| !field.kind.is_setting())
+        {
+            return Err(Error::Extension {
+                ext: manifest.id,
+                source: format!(
+                    "the setting {} is of a kind the settings do not have",
+                    field.key
+                )
+                .into(),
+            });
+        }
         self.extensions.push(manifest.id);
         self.manifests.push(manifest.clone());
         self.providers.append(&mut staging.providers);
@@ -702,6 +668,7 @@ impl Registry {
         self.search_indexes.append(&mut staging.search_indexes);
         self.settings.append(&mut staging.settings);
         self.commands.append(&mut staging.commands);
+        self.translations.append(&mut staging.translations);
         Ok(())
     }
 
@@ -766,10 +733,20 @@ impl Registry {
     /// language, `include_str!`'d from the crate's `locales/` directory.
     /// Every key the extension uses in [`t!`](crate::t) comes from here, and
     /// English is the one language every key must have.
-    pub fn translations(&mut self, files: &[(&str, &str)]) {
+    pub fn translations(&mut self, files: &[(&'static str, &'static str)]) {
         for (language, source) in files {
             crate::i18n::add_bundled(language, source);
         }
+        self.translations.extend_from_slice(files);
+    }
+
+    /// The translation files the extensions loaded into this registry handed
+    /// over, as `(language tag, Fluent source)`: what the bundler writes
+    /// beside a plugin's manifest. [`absorb`](Self::absorb) does not take
+    /// them; the lookup has them already.
+    #[must_use]
+    pub fn translation_files(&self) -> &[(&'static str, &'static str)] {
+        &self.translations
     }
 
     /// The points filled so far: the kinds of contribution registered.
@@ -814,18 +791,6 @@ impl Registry {
         &self.manifests
     }
 
-    /// Why a plugin's registration through this registry failed, as
-    /// [`plugin::register`](crate::plugin::register) recorded it; `None`
-    /// when nothing failed.
-    #[must_use]
-    pub fn failure(&self) -> Option<&str> {
-        self.failure.as_deref()
-    }
-
-    pub(crate) fn set_failure(&mut self, reason: String) {
-        self.failure = Some(reason);
-    }
-
     /// Registered providers, in registration order.
     #[must_use]
     pub fn providers(&self) -> &[Arc<dyn Provider>] {
@@ -845,6 +810,30 @@ impl Registry {
         &self.connectors
     }
 
+    /// The section of the side panel `provider` is listed in, as the
+    /// manifest of a loaded extension declares it with the kind of
+    /// connection it adds; `None` for a provider of no section.
+    #[must_use]
+    pub fn section_of(&self, provider: types::ProviderId) -> Option<crate::ConnectionSection> {
+        self.manifests
+            .iter()
+            .flat_map(|manifest| manifest.connections)
+            .find(|kind| kind.provider == provider)
+            .map(|kind| kind.section)
+    }
+
+    /// The title of the kind of connection to `provider` in the menu of the
+    /// side panel's *Connect…*, as the manifest of a loaded extension
+    /// declares it: *Amazon S3*.
+    #[must_use]
+    pub fn connection_title(&self, provider: types::ProviderId) -> Option<&'static str> {
+        self.manifests
+            .iter()
+            .flat_map(|manifest| manifest.connections)
+            .find(|kind| kind.provider == provider)
+            .map(|kind| kind.title)
+    }
+
     /// The connector of `provider`, if a network provider registered one.
     #[must_use]
     pub fn connector_of(&self, provider: types::ProviderId) -> Option<&Arc<dyn Connector>> {
@@ -861,6 +850,13 @@ impl Registry {
     #[must_use]
     pub fn actions(&self) -> &[Arc<dyn Action>] {
         &self.actions
+    }
+
+    /// The actions that are for `role`, in registration order.
+    pub fn actions_for(&self, role: ActionRole) -> impl Iterator<Item = &Arc<dyn Action>> {
+        self.actions
+            .iter()
+            .filter(move |action| action.role() == Some(role))
     }
 
     /// Registered previewers, in registration order.
@@ -893,7 +889,7 @@ impl std::fmt::Debug for Registry {
         f.debug_struct("Registry")
             .field("extensions", &self.extensions)
             .field("manifests", &self.manifests.len())
-            .field("platform", &self.platform.is_some())
+            .field("host", &self.host.is_some())
             .field("prompts", &self.prompts.is_some())
             .field("providers", &self.providers.len())
             .field(
@@ -906,7 +902,6 @@ impl std::fmt::Debug for Registry {
             .field("previewers", &self.previewers.len())
             .field("search_indexes", &self.search_indexes.len())
             .field("settings", &self.settings.len())
-            .field("failure", &self.failure)
             .finish_non_exhaustive()
     }
 }
@@ -914,6 +909,7 @@ impl std::fmt::Debug for Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Text;
 
     struct Broken(Manifest);
 
@@ -937,6 +933,7 @@ mod tests {
             id: ExtId("broken"),
             name: "Broken",
             description: "",
+            icon: "",
             version: Version::new(0, 1, 0),
             api_version: API_VERSION,
             requires: Capabilities::empty(),
@@ -944,6 +941,7 @@ mod tests {
             platforms: Platforms::ALL,
             previews: &[],
             markers: &[],
+            permissions: &[],
             connections: &[],
             commands: &[],
         }));
@@ -997,6 +995,7 @@ mod tests {
             id: ExtId("undeclared"),
             name: "Undeclared",
             description: "",
+            icon: "",
             version: Version::new(0, 1, 0),
             api_version: API_VERSION,
             requires: Capabilities::empty(),
@@ -1004,6 +1003,7 @@ mod tests {
             platforms: Platforms::ALL,
             previews: &[],
             markers: &[],
+            permissions: &[],
             connections: &[],
             commands: &[],
         };
@@ -1058,6 +1058,7 @@ mod tests {
             id: ExtId("chatty"),
             name: "Chatty",
             description: "",
+            icon: "",
             version: Version::new(0, 1, 0),
             api_version: API_VERSION,
             requires: Capabilities::empty(),
@@ -1065,6 +1066,7 @@ mod tests {
             platforms: Platforms::ALL,
             previews: &[],
             markers: &[],
+            permissions: &[],
             connections: &[],
             commands: &[],
         };
@@ -1075,6 +1077,7 @@ mod tests {
         assert!(registry.commands().is_empty());
         let declared = Manifest {
             markers: &[],
+            permissions: &[],
             connections: &[],
             commands: &[CommandSpec {
                 name: "say",
@@ -1092,6 +1095,112 @@ mod tests {
         let mut other = Registry::new();
         other.absorb(&registry);
         assert_eq!(other.commands().len(), 1);
+    }
+
+    #[test]
+    fn a_setting_of_a_kind_the_settings_do_not_have_is_refused() {
+        struct Sets(Manifest, Field);
+        impl Extension for Sets {
+            fn manifest(&self) -> &Manifest {
+                &self.0
+            }
+            fn register(&self, reg: &mut Registry) -> Result<(), Error> {
+                reg.settings(SettingsSchema {
+                    ext: self.0.id,
+                    fields: vec![Field::check("on", Text("on"), true), self.1.clone()],
+                });
+                Ok(())
+            }
+        }
+        let load = |registry: &mut Registry, field: Field| {
+            registry.load(&Sets(
+                Manifest {
+                    id: ExtId("sets"),
+                    name: "Sets",
+                    description: "",
+                    icon: "",
+                    version: Version::new(0, 1, 0),
+                    api_version: API_VERSION,
+                    requires: Capabilities::empty(),
+                    points: Points::empty(),
+                    platforms: Platforms::ALL,
+                    previews: &[],
+                    markers: &[],
+                    permissions: &[],
+                    connections: &[],
+                    commands: &[],
+                },
+                field,
+            ))
+        };
+        let two = || vec!["a".to_owned(), "b".to_owned()];
+        let mut registry = Registry::new();
+        for field in [
+            // The file is plain text.
+            Field::secret("token", Text("token")),
+            Field::segmented("side", Text("side"), two(), 0),
+            Field::folder("into", Text("into"), ""),
+            Field::file("key", Text("key"), "", Vec::new()),
+            Field::section(None, true),
+            Field::disclosure("more", Text("more"), "", false),
+            Field::preview_here(),
+        ] {
+            let key = field.key;
+            let refused = load(&mut registry, field)
+                .err()
+                .map(|e| e.to_string())
+                .unwrap_or_default();
+            assert!(
+                refused.contains(&format!("the setting {key} ")),
+                "{refused}"
+            );
+            assert_eq!(registry.settings_schemas().len(), 0);
+        }
+        load(&mut registry, Field::choice("side", Text("side"), two(), 1))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(registry.settings_schemas().len(), 1);
+    }
+
+    #[test]
+    fn a_provider_s_section_is_the_one_its_manifest_declares() {
+        struct Cloudy(Manifest);
+        impl Extension for Cloudy {
+            fn manifest(&self) -> &Manifest {
+                &self.0
+            }
+            fn register(&self, _reg: &mut Registry) -> Result<(), Error> {
+                Ok(())
+            }
+        }
+        let mut registry = Registry::new();
+        let store = types::ProviderId("nimbus");
+        assert_eq!(registry.section_of(store), None);
+        let loaded = registry.load(&Cloudy(Manifest {
+            id: ExtId("vfs-nimbus"),
+            name: "Nimbus",
+            description: "",
+            icon: "CLOUD",
+            version: Version::new(0, 1, 0),
+            api_version: API_VERSION,
+            requires: Capabilities::empty(),
+            points: Points::empty(),
+            platforms: Platforms::ALL,
+            previews: &[],
+            markers: &[],
+            permissions: &[],
+            connections: &[crate::ConnectionSpec {
+                provider: types::ProviderId("nimbus"),
+                section: crate::ConnectionSection::Cloud,
+                title: "Nimbus",
+            }],
+            commands: &[],
+        }));
+        assert!(loaded.is_ok(), "{loaded:?}");
+        assert_eq!(
+            registry.section_of(store),
+            Some(crate::ConnectionSection::Cloud)
+        );
+        assert_eq!(registry.section_of(types::ProviderId("local")), None);
     }
 
     #[test]

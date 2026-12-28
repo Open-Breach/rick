@@ -2,10 +2,13 @@
 //!
 //! A decorator adds badges, name tints, extra columns and info-panel sections
 //! to entries it knows something about: Git status, sync state, a checksum.
-//! `applies_to` is a cheap gate per location; `decorate` runs for each visible
-//! batch and must return fast. Slow lookups return [`CellValue::Pending`] and
-//! finish later through [`DecorateCtx::publish`], usually from a job spawned
-//! on the context's [`JobRunner`].
+//! `applies_to` is a cheap gate per location; `decorate` gets the entries of
+//! a folder piece by piece and must return fast. Slow lookups return
+//! [`CellValue::Pending`] and finish later through [`DecorateCtx::publish`],
+//! usually from a job spawned on the context's [`JobRunner`]. `applies_to`
+//! and `panel` do not wait either: what has to be looked up first is not
+//! there until the decorator says that it changed
+//! ([`Decorator::on_change`]).
 //!
 //! # Worked example
 //!
@@ -358,18 +361,46 @@ pub trait Decorator: Send + Sync + 'static {
     /// The extension this decorator belongs to.
     fn id(&self) -> ExtId;
 
-    /// Cheap check per location, e.g. "inside a Git work tree".
+    /// Cheap check per location, e.g. "inside a Git work tree". Asked on
+    /// the UI thread, so it looks nothing up: a decorator that has to
+    /// answers from what it knows, looks in the background and says that it
+    /// changed ([`on_change`](Self::on_change)) when it knows better.
     fn applies_to(&self, loc: &Location) -> bool;
+
+    /// Has the decorator call `tell`, from any thread, whenever
+    /// [`applies_to`](Self::applies_to), [`panel`](Self::panel) or
+    /// [`invalidates_on`](Self::invalidates_on) would answer something else
+    /// than before; a later `tell` replaces an earlier one. The kernel asks
+    /// them again for the folders that are open, and hands a decorator that
+    /// has come to apply what is listed. It does not decorate again where
+    /// the decorator applied before: [`DecorateCtx::publish`] is for that.
+    fn on_change(&self, tell: Arc<dyn Fn() + Send + Sync>) {
+        let _ = tell;
+    }
 
     /// Extra columns this decorator can fill.
     fn columns(&self) -> &[ColumnDef];
 
-    /// Called for each visible batch. Must return fast; slow lookups return
+    /// Whether [`decorate`](Self::decorate) looks at the entries it gets.
+    /// Read again for every folder, so it must not depend on one. A
+    /// decorator whose answers are about the folder itself says no, and
+    /// `decorate` is called without any.
+    fn reads_entries(&self) -> bool {
+        true
+    }
+
+    /// Called on the UI thread with the entries as they are listed, and with
+    /// all of the folder's again after a change, in pieces small enough
+    /// that a big folder does not hold up a frame; once without any for a
+    /// folder that is empty. Must return fast; slow lookups return
     /// [`CellValue::Pending`] and complete later through
     /// [`DecorateCtx::publish`].
     fn decorate(&self, entries: &[Entry], ctx: &DecorateCtx) -> Vec<(EntryId, Decoration)>;
 
-    /// Optional section for the info panel.
+    /// Optional section for the info panel. Asked on the UI thread, so it
+    /// answers with what is known. The answer may be kept until the
+    /// decorator says that it changed ([`on_change`](Self::on_change)) or
+    /// is told to [`invalidate`](Self::invalidate) something.
     fn panel(&self, entry: &Entry) -> Option<PanelSection>;
 
     /// Locations whose changes make this decorator's answers for `loc`

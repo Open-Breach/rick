@@ -10,8 +10,13 @@ publish = false
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# As it is in every plugin: `cargo xtask boundary` builds the library with
+# it, and without it the crate has no entry point.
+boundary = ["dep:plugin-sdk"]
+
 [dependencies]
-ext = { workspace = true }
+plugin-sdk = { workspace = true, optional = true }
 
 [lints]
 workspace = true

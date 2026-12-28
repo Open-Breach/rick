@@ -38,8 +38,8 @@ const QUERY: &AsciiSet = &NON_ALPHANUMERIC
 /// How many blobs one listing page asks for.
 const PAGE: &str = "5000";
 
-/// Installs ring as the process's rustls crypto provider, once; a second
-/// plugin doing the same is told it is done already and that is fine.
+/// Installs ring as the crypto provider of the rustls linked here, once;
+/// where another did the same, that it is done already is fine.
 pub(crate) fn install_crypto() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
@@ -316,8 +316,9 @@ pub struct AzureClient {
     http: reqwest::Client,
     account: String,
     key: Vec<u8>,
-    /// The URL everything hangs off: `https://account.blob.core.windows.net/`
-    /// or, for an emulator, `http://host:port/account/`.
+    /// The URL everything hangs off: `https://account.blob.core.windows.net/`,
+    /// an endpoint with the account in its host, or, for an emulator,
+    /// `http://host:port/account/`.
     base: Url,
 }
 
@@ -330,9 +331,21 @@ impl std::fmt::Debug for AzureClient {
     }
 }
 
+/// Whether the host of `endpoint` starts with the account, as every
+/// address of the service does: `account.blob.core.windows.net`, and the
+/// same under another cloud's domain.
+fn names_account(endpoint: &Url, account: &str) -> bool {
+    endpoint
+        .domain()
+        .and_then(|host| host.split_once('.'))
+        .is_some_and(|(first, _)| first.eq_ignore_ascii_case(account))
+}
+
 impl AzureClient {
-    /// A client for `account` with its base64 `key`; `endpoint` names an
-    /// emulator (scheme, host and port), the public service when empty.
+    /// A client for `account` with its base64 `key`; `endpoint` is the
+    /// public service when empty, the account's own address when its host
+    /// starts with the account, and an emulator (scheme, host and port)
+    /// otherwise, which has the account in the path.
     ///
     /// # Errors
     ///
@@ -341,18 +354,31 @@ impl AzureClient {
     pub fn new(account: &str, key: &str, endpoint: &str) -> Result<Self, Error> {
         let key = base64::engine::general_purpose::STANDARD
             .decode(key.trim())
-            .map_err(|e| message(format!("the account key is not base64: {e}")))?;
+            .map_err(|e| message(ext::t!("azure-key-not-base64", error = e.to_string())))?;
+        let parse = |text: String| {
+            Url::parse(&text).map_err(|e| {
+                message(ext::t!(
+                    "azure-endpoint-invalid",
+                    endpoint = text.as_str(),
+                    error = e.to_string()
+                ))
+            })
+        };
         let base = if endpoint.is_empty() {
-            format!("https://{account}.blob.core.windows.net/")
+            parse(format!("https://{account}.blob.core.windows.net/"))?
         } else {
             let endpoint = if endpoint.contains("://") {
                 endpoint.trim_end_matches('/').to_owned()
             } else {
                 format!("https://{}", endpoint.trim_end_matches('/'))
             };
-            format!("{endpoint}/{account}/")
+            let own = parse(format!("{endpoint}/"))?;
+            if names_account(&own, account) {
+                own
+            } else {
+                parse(format!("{endpoint}/{account}/"))?
+            }
         };
-        let base = Url::parse(&base).map_err(|e| message(format!("endpoint {base}: {e}")))?;
         install_crypto();
         let http = reqwest::Client::builder().build().map_err(transport)?;
         Ok(Self {

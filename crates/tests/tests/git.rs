@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use app::{App, Command, Config, Event};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use ext::{ActionId, CellValue, DecorateCtx, Invocation, Level, UiHost};
+use ext::{ActionId, CellValue, DecorateCtx, Extension, Invocation, Level, UiHost};
 use ext_git::{GitExtension, STATUS_COLUMN};
 use model::PaneId;
 use platform::{ConfigDir, Fake};
@@ -29,8 +29,10 @@ use tests::local;
 use types::{CancelToken, EntryId};
 use ui_egui::{EguiHost, RickUi};
 
+use crate::boundary::shipped_on;
+
 /// Runs `git` in `dir` for the set-up.
-fn git(dir: &Path, args: &[&str]) -> String {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
     let output = std::process::Command::new("git")
         .args(args)
         .current_dir(dir)
@@ -56,7 +58,7 @@ fn checked_out(path: &Path) -> Option<String> {
 }
 
 /// Turns `dir` into a repository with one commit of everything in it.
-fn init_repo(dir: &Path) {
+pub(crate) fn init_repo(dir: &Path) {
     git(dir, &["init", "-q", "-b", "main"]);
     git(dir, &["config", "user.name", "Rick Test"]);
     git(dir, &["config", "user.email", "rick@example.com"]);
@@ -143,7 +145,7 @@ impl UiHost for Scripted {
 }
 
 /// The app with the Git extension loaded, driven headlessly.
-struct Driver {
+pub(crate) struct Driver {
     app: App,
     ui: Arc<Scripted>,
     events: Vec<Event>,
@@ -153,11 +155,23 @@ struct Driver {
 impl Driver {
     fn new(start: &Path) -> Self {
         let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+        Self::with(start, &fake, Arc::new(GitExtension::new()))
+    }
+
+    /// With the plugin's library as it ships.
+    fn shipped(start: &Path) -> Self {
+        let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+        let plugin = shipped_on("ext_git", Some(Arc::clone(&fake)));
+        let plugin = plugin.unwrap_or_else(|| panic!("not for this platform"));
+        Self::with(start, &fake, plugin)
+    }
+
+    pub(crate) fn with(start: &Path, fake: &Arc<Fake>, extension: Arc<dyn Extension>) -> Self {
         let ui = Arc::new(Scripted::default());
         let app = App::new(Config {
             platform: fake.clone(),
             ui: ui.clone(),
-            extensions: vec![Arc::new(GitExtension::new())],
+            extensions: vec![extension],
             config_dir: Some(fake.config_dir()),
             start: Some(local(start)),
         });
@@ -213,6 +227,18 @@ impl Driver {
             .map_or_else(|| panic!("no entry {name}"), |e| e.id)
     }
 
+    /// Commits `names` as `message`, which the action asks for.
+    pub(crate) fn commit(&mut self, names: &[&str], message: &str) {
+        let mut prompt = self
+            .ui
+            .prompt
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *prompt = Some(message.to_owned());
+        drop(prompt);
+        self.run("git.commit", names);
+    }
+
     /// Selects `names` and runs `action` on the selection.
     fn run(&mut self, action: &'static str, names: &[&str]) {
         let ids: Vec<EntryId> = names.iter().map(|n| self.id_of(n)).collect();
@@ -241,7 +267,7 @@ impl Driver {
     }
 
     /// The Git column's text for `name`.
-    fn status_text(&self, name: &str) -> Option<String> {
+    pub(crate) fn status_text(&self, name: &str) -> Option<String> {
         let id = self.id_of(name);
         self.tab()
             .decorations
@@ -366,21 +392,44 @@ fn decorating_a_visible_batch_of_a_10k_repository_is_fast() {
     tests::bench::record("git-complete", &completions);
 }
 
+/// The value of a row of the info panel's section for `name`.
+fn panel_row(d: &Driver, name: &str, row: &str) -> Option<String> {
+    let id = d.id_of(name);
+    let entries = d.tab().listing.entries();
+    let entry = entries.iter().find(|e| e.id == id);
+    let decorators = d.app.registry().decorators();
+    let panel = decorators[0].panel(entry.unwrap_or_else(|| panic!("no entry {name}")));
+    let rows = panel.unwrap_or_else(|| panic!("no panel for {name}")).rows;
+    rows.into_iter()
+        .find(|(name, _)| name == row)
+        .map(|(_, value)| value)
+}
+
 /// Every action of the group runs through the app on a temporary
 /// repository and leaves the work tree as `git` would.
 #[test]
 fn every_git_action_runs_headlessly() {
+    runs_every_action(Driver::new);
+}
+
+/// The same with the plugin's library as it ships, behind the C interface
+/// (specs/plugin-boundary.md).
+#[test]
+fn every_git_action_of_the_shipped_plugin_runs_headlessly() {
+    runs_every_action(Driver::shipped);
+}
+
+fn runs_every_action(driver: fn(&Path) -> Driver) {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let work = repo_with_origin(dir.path());
-    let mut d = Driver::new(&work);
+    let mut d = driver(&work);
     assert_eq!(d.status_text("tracked.txt").as_deref(), Some(""));
 
     // Commit: a change becomes a commit and the badge goes away.
     fs::write(work.join("tracked.txt"), "two\n").unwrap_or_else(|e| panic!("{e}"));
     d.step(Command::Refresh(d.pane));
     assert_eq!(d.status_text("tracked.txt").as_deref(), Some("Modified"));
-    *d.ui.prompt.lock().unwrap_or_else(PoisonError::into_inner) = Some("second".into());
-    d.run("git.commit", &["tracked.txt"]);
+    d.commit(&["tracked.txt"], "second");
     assert_eq!(git(&work, &["log", "--oneline"]).lines().count(), 2);
     assert_eq!(d.status_text("tracked.txt").as_deref(), Some(""));
 
@@ -434,11 +483,19 @@ fn every_git_action_runs_headlessly() {
     assert!(work.join("from-other.txt").exists());
     assert_eq!(d.status_text("from-other.txt").as_deref(), Some(""));
 
-    // Checkout branch.
+    // Checkout branch, which the info panel follows.
+    assert_eq!(
+        panel_row(&d, "tracked.txt", "Branch").as_deref(),
+        Some("main")
+    );
     git(&work, &["branch", "feature"]);
     *d.ui.prompt.lock().unwrap_or_else(PoisonError::into_inner) = Some("feature".into());
     d.run("git.checkout", &[]);
     assert_eq!(git(&work, &["branch", "--show-current"]).trim(), "feature");
+    assert_eq!(
+        panel_row(&d, "tracked.txt", "Branch").as_deref(),
+        Some("feature")
+    );
 
     // Show log and blame open text.
     d.run("git.log", &[]);
@@ -587,6 +644,36 @@ fn the_context_menu_shows_the_git_group_only_inside_the_repository() {
     );
 }
 
+/// The Git column holds texts made while the folder was listed; they
+/// follow a change of the language too.
+#[test]
+fn the_status_column_follows_the_language() {
+    // The language is one for the whole process.
+    if !tests::alone("git::the_status_column_follows_the_language") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    git(dir.path(), &["init", "-q"]);
+    fs::write(dir.path().join("new.txt"), "new").unwrap_or_else(|e| panic!("{e}"));
+    let mut harness = harness(dir.path());
+    for (language, status) in [
+        ("en", "Untracked"),
+        ("de", "Unversioniert"),
+        ("en", "Untracked"),
+    ] {
+        harness.state_mut().app_mut().handle(
+            Command::Settings(model::SettingsChange::Language(Some(language.to_owned()))),
+            &mut Vec::new(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while harness.query_all_by_label_contains(status).count() == 0 {
+            assert!(Instant::now() < deadline, "{status} does not show");
+            harness.step();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
 /// `path` as a `file://` URL, which git clones like a remote one.
 fn file_url(path: &Path) -> String {
     let text = path.to_string_lossy().replace('\\', "/");
@@ -677,12 +764,22 @@ impl Driver {
 /// it was invoked on, and the pane shows it when the job is done.
 #[test]
 fn a_clone_lands_in_the_target_folder_and_the_pane_shows_it() {
+    clones(Driver::new);
+}
+
+/// The shipped plugin reads the path on the clipboard through Rick.
+#[test]
+fn a_clone_of_the_shipped_plugin_lands_in_the_target_folder() {
+    clones(Driver::shipped);
+}
+
+fn clones(driver: fn(&Path) -> Driver) {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     repo_with_origin(dir.path());
     let origin = dir.path().join("origin.git");
     let into = dir.path().join("into");
     fs::create_dir_all(into.join("nested")).unwrap_or_else(|e| panic!("{e}"));
-    let mut d = Driver::new(&into);
+    let mut d = driver(&into);
     assert_eq!(d.names(), ["nested"]);
 
     // On the empty area, from the repository's path: into the folder the
@@ -927,9 +1024,8 @@ fn open_clone_dialogue(harness: &mut Harness<'_, RickUi>, last: &str, clipboard:
     secondary_click_at(harness, empty);
     let entry = harness.get_by_label("Git clone…").rect().center();
     primary_click_at(harness, entry);
-    for _ in 0..4 {
-        harness.step();
-    }
+    // The form may arrive a moment after the click.
+    settle(harness);
     harness.get_by_label("Clone repository");
 }
 

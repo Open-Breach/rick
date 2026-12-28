@@ -15,13 +15,14 @@ use std::sync::Arc;
 
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Capabilities, Shortcut,
-    UiHost,
+    Text, UiHost,
 };
 use platform::{Platform, StandardFolder};
-use runtime::JobRunner;
+use runtime::{JobKind, JobRunner};
 use types::{Entry, Error, Location};
 
 use crate::edit::spawn_copies;
+use crate::place::outermost;
 use crate::{State, describe, file_name, inside, location_of, needs_entries};
 
 /// Where a download lands unless the user says otherwise: the Downloads
@@ -34,7 +35,7 @@ pub(crate) fn downloads(platform: &dyn Platform) -> Location {
 }
 
 /// Starts the job that copies `entries` into `to`, each under its own
-/// name.
+/// name and one that lies in another as a part of that one.
 pub(crate) fn start(
     state: &State,
     jobs: &JobRunner,
@@ -44,6 +45,7 @@ pub(crate) fn start(
     if entries.is_empty() {
         return ActionOutcome::Done;
     }
+    let entries = &*outermost(entries.to_vec(), location_of);
     let pairs: Vec<(Location, Location)> = entries
         .iter()
         .map(|entry| (location_of(entry), inside(to, &file_name(entry))))
@@ -57,7 +59,8 @@ pub(crate) fn start(
         Arc::clone(&state.mounts),
         Arc::clone(&state.conflicts),
         Arc::clone(&state.scheduler),
-        format!("Download {} to {folder}", describe(entries)),
+        t!("job-download", what = describe(entries), folder = folder),
+        JobKind::Download,
         pairs,
     );
     ActionOutcome::Started(handle.id)
@@ -71,8 +74,8 @@ impl Action for Download {
     fn id(&self) -> ActionId {
         ActionId("core.download")
     }
-    fn label(&self) -> String {
-        t!("action-download")
+    fn label(&self) -> Text {
+        Text("action-download")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core

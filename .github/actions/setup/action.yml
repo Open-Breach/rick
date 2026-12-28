@@ -15,7 +15,8 @@ inputs:
     description: >-
       The system packages (issue 18). "build" installs the GStreamer
       development files the media previewer's gstreamer feature compiles
-      against. "test" adds the GStreamer codec plug-ins, LibreOffice and
+      against and, on Linux and Windows, nasm for the AVIF decoder's
+      assembly (issue 399). "test" adds the GStreamer codec plug-ins, LibreOffice and
       lavapipe, Mesa's software Vulkan driver, and sets
       RICK_REQUIRE_GSTREAMER, RICK_REQUIRE_LIBREOFFICE and RICK_REQUIRE_WGPU,
       so their tests fail rather than skip when any is missing; and, for
@@ -26,8 +27,9 @@ inputs:
       RICK_REQUIRE_WINDOWS_SEARCH set and, on macOS, RICK_SEARCH_FIXTURE
       naming a directory under the home the platform index covers (the
       Windows index is too busy with its first crawl to take a fixture
-      within the job). "none"
-      installs nothing. The GStreamer and LibreOffice parts are Linux only;
+      within the job); and libheif with its HEVC decoder on every runner,
+      with RICK_REQUIRE_LIBHEIF set (issue 399). "none" installs nothing.
+      The GStreamer and LibreOffice parts are Linux only;
       macOS and Windows skip those tests with a note. On Windows "test" also
       sets RICK_REQUIRE_WGPU, since the dx12 software adapter (WARP) is part
       of the system; the 3D previewer's tests skip with a note on a macOS
@@ -67,13 +69,22 @@ runs:
     # job, the lock file and the toolchain; the workspace crates themselves
     # are rebuilt every run.
     - uses: Swatinem/rust-cache@v2
-    - name: gstreamer development files
+    # `rav1d`, which decodes AVIF pictures, builds its x86-64 assembly with
+    # nasm (issue 399); macOS runners are arm64 and need none.
+    - name: nasm (windows)
+      if: runner.os == 'Windows' && inputs.system != 'none'
+      shell: pwsh
+      run: |
+        choco install -y --no-progress nasm
+        # Not on the PATH of the steps after this one by itself.
+        echo "C:\Program Files\NASM" >> $env:GITHUB_PATH
+    - name: gstreamer development files and nasm
       if: runner.os == 'Linux' && inputs.system != 'none'
       shell: bash
       run: |
         sudo apt-get update
         sudo apt-get install -y --no-install-recommends \
-          libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+          libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev nasm
     - name: gstreamer plug-ins, libreoffice and lavapipe
       if: runner.os == 'Linux' && inputs.system == 'test'
       shell: bash
@@ -86,6 +97,28 @@ runs:
         echo "RICK_REQUIRE_GSTREAMER=1" >> "$GITHUB_ENV"
         echo "RICK_REQUIRE_LIBREOFFICE=1" >> "$GITHUB_ENV"
         echo "RICK_REQUIRE_WGPU=1" >> "$GITHUB_ENV"
+    # Issue 399: libheif with its HEVC decoder, by the command the HEIC
+    # previewer's card gives on each platform; MSYS2 is on the Windows
+    # runners already, where that card has it looked for.
+    - name: libheif (linux)
+      if: runner.os == 'Linux' && inputs.system == 'test'
+      shell: bash
+      run: |
+        sudo apt-get install -y --no-install-recommends libheif-plugin-libde265
+        echo "RICK_REQUIRE_LIBHEIF=1" >> "$GITHUB_ENV"
+    - name: libheif (macos)
+      if: runner.os == 'macOS' && inputs.system == 'test'
+      shell: bash
+      run: |
+        brew install libheif
+        echo "RICK_REQUIRE_LIBHEIF=1" >> "$GITHUB_ENV"
+    - name: libheif (windows)
+      if: runner.os == 'Windows' && inputs.system == 'test'
+      shell: pwsh
+      run: |
+        C:\msys64\usr\bin\bash -lc 'pacman -Sy --noconfirm mingw-w64-ucrt-x86_64-libheif'
+        if (-not (Test-Path C:\msys64\ucrt64\bin\libheif.dll)) { exit 1 }
+        echo "RICK_REQUIRE_LIBHEIF=1" >> $env:GITHUB_ENV
     - name: subversion and the linux indexers
       if: runner.os == 'Linux' && inputs.system == 'test'
       shell: bash

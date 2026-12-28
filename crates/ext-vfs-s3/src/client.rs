@@ -35,8 +35,8 @@ const UNSIGNED: &str = "UNSIGNED-PAYLOAD";
 /// How many keys one listing page asks for.
 const PAGE: &str = "1000";
 
-/// Installs ring as the process's rustls crypto provider, once; a second
-/// plugin doing the same is told it is done already and that is fine.
+/// Installs ring as the crypto provider of the rustls linked here, once;
+/// where another did the same, that it is done already is fine.
 pub(crate) fn install_crypto() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
@@ -405,10 +405,18 @@ impl S3Client {
         } else {
             format!("https://{endpoint}")
         };
-        let endpoint =
-            Url::parse(&endpoint).map_err(|e| message(format!("endpoint {endpoint}: {e}")))?;
+        let endpoint = Url::parse(&endpoint).map_err(|e| {
+            message(t!(
+                "s3-endpoint-invalid",
+                endpoint = endpoint.as_str(),
+                error = e.to_string()
+            ))
+        })?;
         if endpoint.host_str().is_none() {
-            return Err(message(format!("endpoint {endpoint} has no host")));
+            return Err(message(t!(
+                "s3-endpoint-no-host",
+                endpoint = endpoint.as_str()
+            )));
         }
         install_crypto();
         let http = reqwest::Client::builder().build().map_err(transport)?;
@@ -437,7 +445,13 @@ impl S3Client {
             (Some(bucket), false) => {
                 let host = url.host_str().unwrap_or_default().to_owned();
                 url.set_host(Some(&format!("{bucket}.{host}")))
-                    .map_err(|e| message(format!("bucket {bucket} as a host name: {e}")))?;
+                    .map_err(|e| {
+                        message(t!(
+                            "s3-bucket-as-host",
+                            bucket = bucket,
+                            error = e.to_string()
+                        ))
+                    })?;
                 format!("/{encoded_key}")
             }
         };
@@ -644,7 +658,9 @@ impl S3Client {
 
     /// Writes a whole object at once.
     pub(crate) async fn put(&self, bucket: &str, key: &str, body: Bytes) -> Result<(), Error> {
-        let hash = hex_sha256(&body);
+        // Megabytes take a while, and the plugin has one thread for all else.
+        let hashed = body.clone();
+        let hash = ext::runtime::compute::run(move || hex_sha256(&hashed)).await;
         let length = body.len().to_string();
         self.send(
             Req::new(Method::PUT, Some(bucket), Some(key))

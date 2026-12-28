@@ -23,14 +23,16 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use ext::DialogFilter;
 use ext::Text;
-use ext::platform::DialogFilter;
+use ext::i18n::number;
+use ext::t;
 
 use ext::{
-    API_VERSION, Capabilities, Content, ControlId, ControlValue, Extension, Frame, Icon,
+    API_VERSION, Capabilities, Content, ControlId, ControlValue, Extension, Field, Frame, Icon,
     InfoSection, Manifest, MissingLibrary, Platforms, Points, PreviewControl, PreviewDoc,
-    Previewer, Provider, Registry, RenderRequest, SettingField, SettingKind, SettingValue,
-    SettingsSchema, SettingsStore, TextBlock, TextLayer, Transport, Version, async_trait,
+    Previewer, Provider, Registry, RenderRequest, SettingsSchema, SettingsStore, TextBlock,
+    TextLayer, Value, Version, async_trait,
 };
 use pdfium_render::prelude::*;
 use types::{CancelToken, Entry, Error, ExtId, Location};
@@ -78,6 +80,7 @@ impl PdfPreview {
                 id: ID,
                 name: "PDF preview",
                 description: "Previews PDF files page by page with pdfium, with find in the text.",
+                icon: "FILE_PDF",
                 version: Version::new(0, 1, 0),
                 api_version: API_VERSION,
                 requires: Capabilities::empty(),
@@ -85,6 +88,7 @@ impl PdfPreview {
                 platforms: Platforms::ALL,
                 previews: &["pdf"],
                 markers: &[],
+                permissions: &[],
                 connections: &[],
                 commands: &[],
             },
@@ -98,11 +102,14 @@ impl Extension for PdfPreview {
     }
 
     fn register(&self, reg: &mut Registry) -> Result<(), Error> {
-        reg.translations(&[("en", include_str!("../locales/en.ftl"))]);
+        reg.translations(&[
+            ("en", include_str!("../locales/en.ftl")),
+            ("de", include_str!("../locales/de.ftl")),
+        ]);
         reg.settings(settings_schema());
         let library = Library::new(
             reg.settings_store().cloned(),
-            reg.platform().map(|platform| platform.config_dir()),
+            reg.host().and_then(|host| host.config_dir().ok()),
         )
         .with_search(self.search);
         reg.previewer(Arc::new(PdfPreviewer::new(Arc::new(library))));
@@ -116,13 +123,12 @@ impl Extension for PdfPreview {
 pub fn settings_schema() -> SettingsSchema {
     SettingsSchema {
         ext: ID,
-        fields: vec![SettingField {
-            key: LIBRARY_SETTING,
-            label: Text("preview-pdf-library"),
-            kind: SettingKind::Text {
-                default: String::new(),
-            },
-        }],
+        fields: vec![Field::text(
+            LIBRARY_SETTING,
+            Text("preview-pdf-library"),
+            "",
+            "",
+        )],
     }
 }
 
@@ -247,7 +253,7 @@ impl Library {
     #[must_use]
     pub fn setting(&self) -> Option<PathBuf> {
         match self.settings.as_ref()?.get(ID, LIBRARY_SETTING)? {
-            SettingValue::Text(text) if !text.trim().is_empty() => Some(PathBuf::from(text.trim())),
+            Value::Text(text) if !text.trim().is_empty() => Some(PathBuf::from(text.trim())),
             _ => None,
         }
     }
@@ -309,7 +315,10 @@ impl Library {
         let setting = self.setting();
         for path in self.candidates() {
             if !path.is_file() {
-                tried.push(format!("{}: not there", path.display()));
+                tried.push(t!(
+                    "preview-pdf-not-there",
+                    path = path.display().to_string()
+                ));
                 continue;
             }
             match pdfium_from(Pdfium::bind_to_library(&path)) {
@@ -321,7 +330,7 @@ impl Library {
                         && let Err(error) = settings.set(
                             ID,
                             LIBRARY_SETTING,
-                            SettingValue::Text(path.display().to_string()),
+                            Value::Text(path.display().to_string()),
                         )
                     {
                         tracing::warn!(%error, "the pdfium path was not written to the setting");
@@ -340,7 +349,9 @@ impl Library {
                     tracing::info!("pdfium bound from the system loader");
                     return Ok(pdfium);
                 }
-                Err(error) => tried.push(format!("the system loader: {error}")),
+                Err(error) => {
+                    tried.push(t!("preview-pdf-system-loader", error = error.to_string()));
+                }
             }
         }
         Err(Box::new(self.missing(&tried.join("\n"))))
@@ -362,14 +373,19 @@ impl Library {
             install: DOWNLOADS.to_owned(),
             setting: (ID, LIBRARY_SETTING),
             filters: vec![DialogFilter {
-                name: "pdfium library",
+                name: ext::i18n::label(t!("preview-pdf-library-filter")),
                 extensions: &["so", "dylib", "dll"],
             }],
             detail: format!(
-                "Download {} from the address above, unpack it and put {} beside the rick \
-                 binary, or browse to it.\nLooked in:\n{detail}",
-                download_asset(),
-                Pdfium::pdfium_platform_library_name().to_string_lossy()
+                "{}\n{}\n{detail}",
+                t!(
+                    "preview-pdf-how-to-install",
+                    archive = download_asset(),
+                    library = Pdfium::pdfium_platform_library_name()
+                        .to_string_lossy()
+                        .into_owned()
+                ),
+                t!("preview-pdf-looked-in")
             ),
         }
     }
@@ -442,6 +458,14 @@ impl MissingDoc {
             size,
         }
     }
+
+    /// What is missing, in a few words.
+    fn not_found(&self) -> String {
+        t!(
+            "preview-pdf-library-not-found",
+            name = self.missing.name.as_str()
+        )
+    }
 }
 
 impl PreviewDoc for MissingDoc {
@@ -455,11 +479,13 @@ impl PreviewDoc for MissingDoc {
         }
         Ok(Frame::Text(TextBlock {
             text: format!(
-                "{} is needed to show this file and was not found.
-{}
-
-{}",
-                self.missing.name, self.missing.install, self.missing.detail
+                "{}\n{}\n\n{}",
+                t!(
+                    "preview-pdf-library-needed",
+                    name = self.missing.name.as_str()
+                ),
+                self.missing.install,
+                self.missing.detail
             ),
             language: None,
             spans: Vec::new(),
@@ -475,14 +501,11 @@ impl PreviewDoc for MissingDoc {
     }
 
     fn sections(&self) -> Vec<InfoSection> {
-        let mut rows = vec![("Name".to_owned(), self.name.clone())];
+        let mut rows = vec![(t!("preview-pdf-name"), self.name.clone())];
         if let Some(size) = self.size {
-            rows.push(("Size".to_owned(), format_size(size)));
+            rows.push((t!("preview-pdf-size"), format_size(size)));
         }
-        rows.push((
-            "Preview".to_owned(),
-            format!("{} not found", self.missing.name),
-        ));
+        rows.push((t!("preview-pdf-preview"), self.not_found()));
         vec![InfoSection {
             id: "file",
             title: Text("preview-pdf-file-info"),
@@ -496,7 +519,7 @@ impl PreviewDoc for MissingDoc {
         if let Some(size) = self.size {
             status.push(format_size(size));
         }
-        status.push(format!("{} not found", self.missing.name));
+        status.push(self.not_found());
         status
     }
 
@@ -506,10 +529,6 @@ impl PreviewDoc for MissingDoc {
 
     fn set_control(&mut self, _id: ControlId, _value: ControlValue) -> Result<(), Error> {
         Err(Error::Unsupported("nothing to control without the library"))
-    }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
     }
 }
 
@@ -531,11 +550,19 @@ impl std::fmt::Debug for PdfDoc {
     }
 }
 
-fn pdf_error(error: impl std::fmt::Display) -> Error {
-    Error::Io(std::io::Error::new(
-        std::io::ErrorKind::InvalidData,
-        error.to_string(),
-    ))
+/// Why pdfium does not show a file; its own words are for the log.
+fn pdf_error(error: &PdfiumError) -> Error {
+    tracing::debug!(?error, "pdf: not read");
+    let reason = match error {
+        PdfiumError::PdfiumLibraryInternalError(
+            PdfiumInternalError::PasswordError | PdfiumInternalError::SecurityError,
+        ) => t!("preview-pdf-encrypted"),
+        PdfiumError::PdfiumLibraryInternalError(
+            PdfiumInternalError::FormatError | PdfiumInternalError::FileError,
+        ) => t!("preview-pdf-damaged"),
+        _ => t!("preview-pdf-unread"),
+    };
+    Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, reason))
 }
 
 /// `size * scale`, rounded, at least 1, as the pixel count pdfium takes.
@@ -557,26 +584,26 @@ impl PdfDoc {
     pub fn new(pdfium: Arc<Pdfium>, bytes: Vec<u8>) -> Result<Self, Error> {
         let document = pdfium
             .load_pdf_from_byte_slice(&bytes, None)
-            .map_err(pdf_error)?;
+            .map_err(|e| pdf_error(&e))?;
         let pages = usize::try_from(document.pages().len()).unwrap_or(0);
         let mut info = Vec::new();
         for (label, tag) in [
-            ("Title", PdfDocumentMetadataTagType::Title),
-            ("Author", PdfDocumentMetadataTagType::Author),
-            ("Subject", PdfDocumentMetadataTagType::Subject),
-            ("Producer", PdfDocumentMetadataTagType::Producer),
+            ("preview-pdf-title", PdfDocumentMetadataTagType::Title),
+            ("preview-pdf-author", PdfDocumentMetadataTagType::Author),
+            ("preview-pdf-subject", PdfDocumentMetadataTagType::Subject),
+            ("preview-pdf-producer", PdfDocumentMetadataTagType::Producer),
         ] {
             if let Some(value) = document.metadata().get(tag) {
                 let value = value.value().trim().to_owned();
                 if !value.is_empty() {
-                    info.push((label.to_owned(), value));
+                    info.push((t!(label), value));
                 }
             }
         }
-        info.push(("Pages".to_owned(), pages.to_string()));
+        info.push((t!("preview-pdf-page-count"), pages.to_string()));
         if let Ok(first) = document.pages().first() {
             info.push((
-                "Page size".to_owned(),
+                t!("preview-pdf-page-size"),
                 format!(
                     "{:.0} × {:.0} pt",
                     first.width().value,
@@ -584,7 +611,7 @@ impl PdfDoc {
                 ),
             ));
         }
-        info.push(("Size".to_owned(), format_size(bytes.len() as u64)));
+        info.push((t!("preview-pdf-size"), format_size(bytes.len() as u64)));
         drop(document);
         Ok(Self {
             pdfium,
@@ -610,9 +637,9 @@ impl PreviewDoc for PdfDoc {
         let document = self
             .pdfium
             .load_pdf_from_byte_slice(&self.bytes, None)
-            .map_err(pdf_error)?;
+            .map_err(|e| pdf_error(&e))?;
         let index = PdfPageIndex::try_from(page).map_err(|_| Error::NotFound)?;
-        let pdf_page = document.pages().get(index).map_err(pdf_error)?;
+        let pdf_page = document.pages().get(index).map_err(|e| pdf_error(&e))?;
         // Fit the page into the request, never upscaling past 4× the point
         // size, which keeps a tiny pane from asking for a huge bitmap.
         let (pw, ph) = (
@@ -627,7 +654,9 @@ impl PreviewDoc for PdfDoc {
         let config = PdfRenderConfig::new()
             .set_target_size(width, height)
             .render_form_data(true);
-        let bitmap = pdf_page.render_with_config(&config).map_err(pdf_error)?;
+        let bitmap = pdf_page
+            .render_with_config(&config)
+            .map_err(|e| pdf_error(&e))?;
         let (w, h) = (bitmap.width(), bitmap.height());
         let data = bitmap.as_rgba_bytes();
         if self.layer.pages[page].is_empty()
@@ -658,11 +687,7 @@ impl PreviewDoc for PdfDoc {
 
     fn status(&self) -> Vec<String> {
         vec![
-            format!(
-                "{} page{}",
-                self.pages,
-                if self.pages == 1 { "" } else { "s" }
-            ),
+            t!("preview-pdf-pages", count = self.pages),
             format_size(self.bytes.len() as u64),
         ]
     }
@@ -676,10 +701,6 @@ impl PreviewDoc for PdfDoc {
             "PDF documents have no controls of their own",
         ))
     }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
-    }
 }
 
 /// A byte count as `n B`, `n.n KiB` or `n.n MiB`.
@@ -691,11 +712,11 @@ fn format_size(bytes: u64) -> String {
     if bytes < 1024 {
         format!("{bytes} B")
     } else if value < KIB * KIB {
-        format!("{:.1} KiB", value / KIB)
+        format!("{} KiB", number(value / KIB, 1))
     } else if value < KIB * KIB * KIB {
-        format!("{:.1} MiB", value / (KIB * KIB))
+        format!("{} MiB", number(value / (KIB * KIB), 1))
     } else {
-        format!("{:.2} GiB", value / (KIB * KIB * KIB))
+        format!("{} GiB", number(value / (KIB * KIB * KIB), 2))
     }
 }
 
@@ -727,7 +748,9 @@ impl Previewer for PdfPreviewer {
     ) -> Result<Box<dyn PreviewDoc>, Error> {
         let bytes = ext::read_bytes(&*provider, loc, Some(MAX_BYTES + 1), &cancel).await?;
         if bytes.len() > MAX_BYTES {
-            return Err(Error::Unsupported("PDF larger than 1 GiB"));
+            return Err(Error::Unsupported(ext::i18n::label(t!(
+                "preview-pdf-too-large"
+            ))));
         }
         // The library is resolved here, on the first file shown, never at
         // start; a miss is looked up again on every file (and *Retry*).
@@ -814,6 +837,32 @@ mod tests {
     use super::*;
     use types::{Attrs, EntryId, EntryKind, ProviderId};
 
+    /// The English messages, for the tests that read a text.
+    fn english() {
+        ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
+    }
+
+    /// A PDF with a password and a damaged one each have a sentence of their
+    /// own, not the debug text of pdfium's error.
+    #[test]
+    fn a_pdf_that_does_not_open_says_why() {
+        english();
+        for (kind, wanted) in [
+            (
+                PdfiumInternalError::PasswordError,
+                "the PDF is protected with a password and cannot be shown",
+            ),
+            (
+                PdfiumInternalError::FormatError,
+                "the PDF is damaged or incomplete",
+            ),
+            (PdfiumInternalError::Unknown, "the PDF could not be read"),
+        ] {
+            let error = pdf_error(&PdfiumError::PdfiumLibraryInternalError(kind));
+            assert_eq!(ext::said(&error), wanted);
+        }
+    }
+
     fn entry(name: &str) -> Entry {
         Entry {
             id: EntryId::new(ProviderId("t"), 1),
@@ -850,10 +899,10 @@ mod tests {
 
     /// A store of one extension's values in memory, for the tests.
     #[derive(Default)]
-    struct Memory(Mutex<Vec<(String, SettingValue)>>);
+    struct Memory(Mutex<Vec<(String, Value)>>);
 
     impl SettingsStore for Memory {
-        fn get(&self, ext: ExtId, key: &str) -> Option<SettingValue> {
+        fn get(&self, ext: ExtId, key: &str) -> Option<Value> {
             assert_eq!(ext, ID);
             self.0
                 .lock()
@@ -862,7 +911,7 @@ mod tests {
                 .find(|(k, _)| k == key)
                 .map(|(_, v)| v.clone())
         }
-        fn set(&self, ext: ExtId, key: &str, value: SettingValue) -> Result<(), Error> {
+        fn set(&self, ext: ExtId, key: &str, value: Value) -> Result<(), Error> {
             assert_eq!(ext, ID);
             let mut values = self.0.lock().unwrap_or_else(PoisonError::into_inner);
             values.retain(|(k, _)| k != key);
@@ -873,13 +922,10 @@ mod tests {
 
     #[test]
     fn the_setting_comes_first_then_the_binary_and_plugin_directories() {
+        english();
         let store = Arc::new(Memory::default());
         store
-            .set(
-                ID,
-                LIBRARY_SETTING,
-                SettingValue::Text("/opt/pdf/libx.so".into()),
-            )
+            .set(ID, LIBRARY_SETTING, Value::Text("/opt/pdf/libx.so".into()))
             .unwrap_or_else(|e| panic!("{e}"));
         let config = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
         let library = Library::new(
@@ -918,7 +964,7 @@ mod tests {
             .set(
                 ID,
                 LIBRARY_SETTING,
-                SettingValue::Text(dir.path().display().to_string()),
+                Value::Text(dir.path().display().to_string()),
             )
             .unwrap_or_else(|e| panic!("{e}"));
         let library = Library::new(Some(store as Arc<dyn SettingsStore>), None)
@@ -934,6 +980,7 @@ mod tests {
     /// CI has it beside the binary and writes the setting back.
     #[test]
     fn pages_render_and_carry_their_text_and_the_hit_is_written_to_the_setting() {
+        english();
         let store = Arc::new(Memory::default());
         let library = Library::new(Some(Arc::clone(&store) as Arc<dyn SettingsStore>), None);
         let Ok(pdfium) = library.bind() else {
@@ -946,7 +993,7 @@ mod tests {
         };
         // Found by its path (not the system loader): the setting now says
         // where, and the next look starts there.
-        if let Some(SettingValue::Text(path)) = store.get(ID, LIBRARY_SETTING) {
+        if let Some(Value::Text(path)) = store.get(ID, LIBRARY_SETTING) {
             assert!(Path::new(&path).is_file(), "{path}");
             assert_eq!(library.candidates()[0], PathBuf::from(path));
         }

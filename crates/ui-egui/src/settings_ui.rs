@@ -32,6 +32,9 @@ const PAGE_PAD: f32 = 32.0;
 /// A setting row without a description, and with one.
 const ROW: f32 = 44.0;
 const ROW_DESCRIBED: f32 = 58.0;
+/// The least air over and under a row's text, for a description of more
+/// than one line.
+const ROW_PAD: f32 = 11.0;
 /// The width of a page's control column, which its dropdowns, text fields
 /// and segmented controls fill, where their options need no more: in
 /// Inter at the default font size the longest option of the built-in
@@ -344,17 +347,7 @@ impl SettingsWindow {
             }
             if matches!(page, Page::Plugin(_)) && !plugins_header {
                 plugins_header = true;
-                ui.add_space(14.0);
-                let mut header = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(Rect::from_min_size(
-                            pos2(ui.max_rect().left() + COLUMN_INSET, ui.cursor().top()),
-                            vec2(COLUMN - 2.0 * COLUMN_INSET, 18.0),
-                        ))
-                        .layout(egui::Layout::left_to_right(Align::Center)),
-                );
-                widgets::caps_heading(&mut header, &t!("settings-plugins"));
-                ui.add_space(18.0 + 6.0);
+                plugins_header_row(ui);
             }
             let (row, response) =
                 ui.allocate_exact_size(vec2(COLUMN, metrics.sidebar_item_height), Sense::click());
@@ -381,7 +374,7 @@ impl SettingsWindow {
                     inner.center().y,
                 ),
                 Align2::CENTER_CENTER,
-                page_icon(page),
+                page_icon(page, app),
                 FontId::proportional(theme::ICON),
                 if active {
                     scheme.text_on_selected
@@ -558,6 +551,7 @@ impl SettingsWindow {
                             ui.add_space(20.0);
                         }
                     });
+                crate::focus::reveal(ui);
             });
         close
     }
@@ -590,18 +584,18 @@ fn close_button(ui: &mut egui::Ui, center: egui::Pos2) -> bool {
 }
 
 /// The category list's glyph for a page.
-fn page_icon(page: &Page) -> &'static str {
+fn page_icon(page: &Page, app: &App) -> &'static str {
     match page {
         Page::General => icons::GEAR,
         Page::View => icons::VIEW_LIST,
         Page::Appearance => icons::HIDDEN_SHOWN,
         Page::Behaviour => icons::BEHAVIOUR,
         Page::Integration => icons::LINK,
-        Page::Plugin(id) => icons::for_plugin(id),
+        Page::Plugin(id) => icons::declared(manifest_of(id, app).map_or("", |m| m.icon)),
     }
 }
 
-/// A page's title: Rick's own pages' names, a plugin's manifest name.
+/// A page's title: Rick's own pages' names, a plugin's own.
 fn page_name(page: &Page, app: &App) -> String {
     match page {
         Page::General => t!("settings-general"),
@@ -609,13 +603,14 @@ fn page_name(page: &Page, app: &App) -> String {
         Page::Appearance => t!("settings-appearance"),
         Page::Behaviour => t!("settings-behaviour"),
         Page::Integration => t!("settings-integration"),
-        Page::Plugin(id) => app
-            .registry()
-            .manifests()
-            .iter()
-            .find(|m| m.id.0 == id)
-            .map_or_else(|| id.clone(), |m| m.name.to_owned()),
+        Page::Plugin(id) => manifest_of(id, app)
+            .map_or_else(|| id.clone(), |m| crate::plugin_text::name(id, m.name)),
     }
+}
+
+/// The manifest of the loaded plugin `id`.
+fn manifest_of<'a>(id: &str, app: &'a App) -> Option<&'a ext::Manifest> {
+    app.registry().manifests().iter().find(|m| m.id.0 == id)
 }
 
 /// The groups of a page with their rows' labels and descriptions, in the
@@ -777,6 +772,30 @@ fn groups_of(page: &Page, app: &App) -> Vec<Group> {
     }
 }
 
+/// The header over the plugins' rows of the category list: 12 px
+/// medium `text/secondary` in sentence case.
+fn plugins_header_row(ui: &mut egui::Ui) {
+    let scheme = theme::scheme(ui);
+    ui.add_space(14.0);
+    let mut header = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(Rect::from_min_size(
+                pos2(ui.max_rect().left() + COLUMN_INSET, ui.cursor().top()),
+                vec2(COLUMN - 2.0 * COLUMN_INSET, 18.0),
+            ))
+            .layout(egui::Layout::left_to_right(Align::Center)),
+    );
+    header.add(
+        egui::Label::new(
+            egui::RichText::new(t!("settings-plugins"))
+                .font(crate::fonts::medium(theme::TEXT_SECONDARY))
+                .color(scheme.text_secondary),
+        )
+        .selectable(false),
+    );
+    ui.add_space(18.0 + 6.0);
+}
+
 /// A group: its title in `text/secondary` over a `bg/card` card whose rows
 /// are separated by hairlines; `draw` adds the rows through the card.
 fn group_ui(
@@ -918,14 +937,23 @@ impl Card<'_> {
             return;
         };
         let scheme = theme::scheme(self.ui);
+        let text = row::Text::new(&spec.label, spec.description.as_deref()).wrapped_description();
+        let width = self.ui.available_width();
+        // The description wraps beside the control, whose width is known
+        // once it is drawn: the row is as tall as the width of the frame
+        // before asks for.
+        let id = self.ui.id().with(("settings-row", &spec.label));
+        let before = self.ui.data(|d| d.get_temp::<f32>(id));
         let height = if spec.description.is_some() {
-            ROW_DESCRIBED
+            let inner = width - ROW_LEFT - ROW_RIGHT;
+            let room = slot.text_width(inner, before.unwrap_or_default());
+            ROW_DESCRIBED.max(text.height(self.ui, room) + 2.0 * ROW_PAD)
         } else {
             ROW
         };
         let (rect, _) = self
             .ui
-            .allocate_exact_size(vec2(self.ui.available_width(), height), Sense::hover());
+            .allocate_exact_size(vec2(width, height), Sense::hover());
         if self.drawn > 0 {
             self.ui.painter().hline(
                 (rect.left() + 1.0)..=(rect.right() - 1.0),
@@ -934,16 +962,23 @@ impl Card<'_> {
             );
         }
         self.drawn += 1;
-        row::trailing(
+        let ((), control) = row::trailing(
             self.ui,
             Rect::from_min_max(
                 pos2(rect.left() + ROW_LEFT, rect.top()),
                 pos2(rect.right() - ROW_RIGHT, rect.bottom()),
             ),
-            &row::Text::new(&spec.label, spec.description.as_deref()),
+            &text,
             slot,
             control,
         );
+        if slot == Slot::End
+            && spec.description.is_some()
+            && before.is_none_or(|before| (before - control).abs() > 0.5)
+        {
+            self.ui.data_mut(|d| d.insert_temp(id, control));
+            self.ui.ctx().request_discard("the control's width");
+        }
     }
 }
 
@@ -1580,8 +1615,8 @@ fn plugin_rows(id: &str, card: &mut Card<'_>, cx: &mut PageCx<'_>) {
             .app
             .ext_settings()
             .get(schema.ext.0, field.key)
-            .unwrap_or_else(|| field.kind.default_value());
-        let mut set = |value: ext::SettingValue| {
+            .unwrap_or_else(|| field.kind.default());
+        let mut set = |value: ext::Value| {
             cx.requests.push(Request::Command(Command::ExtSetting {
                 ext: schema.ext.0.to_owned(),
                 key: field.key.to_owned(),
@@ -1590,36 +1625,45 @@ fn plugin_rows(id: &str, card: &mut Card<'_>, cx: &mut PageCx<'_>) {
         };
         let salt = egui::Id::new(("settings-plugin", schema.ext.0, field.key));
         match (&field.kind, &current) {
-            (ext::SettingKind::Bool { .. }, ext::SettingValue::Bool(on)) => {
-                switch_row(card, i, *on, |v| set(ext::SettingValue::Bool(v)));
+            (ext::FieldKind::Check { .. }, ext::Value::Check(on)) => {
+                switch_row(card, i, *on, |v| set(ext::Value::Check(v)));
             }
-            (ext::SettingKind::Text { .. }, ext::SettingValue::Text(text)) => {
+            (ext::FieldKind::Text { .. }, ext::Value::Text(text)) => {
                 field_row(card, i, salt, text, |edited| {
-                    set(ext::SettingValue::Text(edited));
+                    set(ext::Value::Text(edited));
                 });
             }
-            (ext::SettingKind::Integer { min, max, .. }, ext::SettingValue::Integer(value)) => {
+            (ext::FieldKind::Integer { min, max, .. }, ext::Value::Integer(value)) => {
                 let (min, max) = (*min, *max);
                 field_row(card, i, salt, &value.to_string(), |edited| {
                     if let Ok(number) = edited.trim().parse::<i64>()
                         && (min..=max).contains(&number)
                     {
-                        set(ext::SettingValue::Integer(number));
+                        set(ext::Value::Integer(number));
                     }
                 });
             }
-            (ext::SettingKind::Choice { options, .. }, ext::SettingValue::Choice(chosen)) => {
-                let texts: Vec<String> = options.iter().map(|o| (*o).to_owned()).collect();
-                let selected = options.iter().position(|o| *o == chosen).unwrap_or(0);
-                dropdown_row(card, i, salt, &texts, selected, |picked| {
-                    if let Some(option) = options.get(picked) {
-                        set(ext::SettingValue::Choice((*option).to_owned()));
-                    }
+            (ext::FieldKind::Choice { options, .. }, ext::Value::Choice(chosen)) => {
+                let options: Vec<String> = options
+                    .iter()
+                    .map(|option| option_name(field.label.source(), option))
+                    .collect();
+                dropdown_row(card, i, salt, &options, *chosen, |picked| {
+                    set(ext::Value::Choice(picked));
                 });
             }
+            // The registry takes no setting of another kind.
             _ => {}
         }
     }
+}
+
+/// An option of a plugin's choice as its drop-down names it: the message
+/// `<label key>-<option>`, or the option as it is stored.
+fn option_name(label: &str, option: &str) -> String {
+    let key = format!("{label}-{option}");
+    let said = t!(&key);
+    if said == key { option.to_owned() } else { said }
 }
 
 fn column_name(column: Column) -> String {
@@ -1728,7 +1772,11 @@ fn titlebar_colour(ui: &mut egui::Ui, cx: &mut PageCx<'_>) {
                 pos2(tile.center().x, tile.top() + 56.5),
                 Align2::CENTER_CENTER,
                 &name,
-                FontId::proportional(theme::TEXT_CAPS),
+                if is_chosen {
+                    crate::fonts::medium(theme::TEXT_CAPS)
+                } else {
+                    FontId::proportional(theme::TEXT_CAPS)
+                },
                 if is_chosen {
                     scheme.text_primary
                 } else {
@@ -1922,5 +1970,23 @@ fn density_name(density: Density) -> String {
     match density {
         Density::Compact => t!("settings-density-compact"),
         Density::Comfortable => t!("settings-density-comfortable"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A plugin's option is named by its message; one without a message is
+    /// shown as it is stored.
+    #[test]
+    fn a_plugin_s_option_is_named_in_german() {
+        if !crate::german("settings_ui::tests::a_plugin_s_option_is_named_in_german") {
+            return;
+        }
+        let name = |option| option_name("terminal-open-console-in", option);
+        assert_eq!(name("system"), "Terminal des Systems");
+        assert_eq!(name("embedded"), "Tab in Rick");
+        assert_eq!(name("elsewhere"), "elsewhere");
     }
 }

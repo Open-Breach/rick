@@ -13,12 +13,14 @@ inside a container or across two, runs on the service as a *Copy Blob* per
 blob, polled for its progress and aborted on cancel where the service still
 allows, then a delete for a move, through `transfer()` under
 `NATIVE_TRANSFER`, so nothing streams through the machine. Accounts are
-made from the Cloud section's *Add connection…* dialogue, whose fields the
+made with *Connect…* in the side panel, in a dialogue whose fields the
 plugin's `Connector` declares (account and endpoint in `rick.toml`; the
-account key in the platform keychain through `platform::Secrets`). Requests
+account key in the platform keychain through `Host::get_secret`). Requests
 carry the Shared Key signature and travel over rustls with ring. The store
 is a remote-latency mount (`REMOTE`): no thumbnails, no watch, the kernel
 polls.
-It is a plugin (`plugins/vfs-azure/`) that depends on `ext` and `types`
-only; `rick` (behind `vfs-azure`) and `tests` link it, and the plugin host
-loads it.
+It is a plugin (`plugins/vfs-azure/`) that ships behind the C interface
+(specs/plugin-boundary.md): `cargo xtask boundary` builds it with the feature
+`boundary`. It may depend on `ext` and `types`, and with `boundary` on
+`plugin-sdk`; `rick` (behind `vfs-azure`) and `tests` link it, and the plugin
+host loads it.

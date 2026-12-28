@@ -11,7 +11,8 @@ registers the kernel's `locales/en.ftl` and `de.ftl` with the `t!` lookup,
 reads the overrides in the configuration directory's `locales/`, and applies
 a language change live), and the session: `session.toml`, written
 after every change at most once per second through a temporary file and once
-more on exit, restored at start (or the start layout the settings name, with
+more on exit (with a change of `rick.toml` or `places.toml` that is still
+waiting to be written), restored at start (or the start layout the settings name, with
 a vanished folder's tab opened at its nearest ancestor), and the saved
 layouts in `layouts/`. Windows open, close and exchange workspace tabs and
 panes through it;
@@ -41,11 +42,20 @@ from a remote source for a preview is counted as it arrives
 and brings the size-limit card back. For the Extensions dialogue it keeps the
 plugins' rows with what their manifests say, which schemes a plugin's
 providers serve, where its settings file is and whether its previewer
-reported a third-party library missing; `Command::InstallPlugin` unpacks a
+reported a third-party library missing. An extension can be registered
+after the start (`App::extension_arrived`, the module `late`): its
+contributions are there at once, and a tab at a place of a plugin that is
+still being loaded (`Awaited`) keeps its location and its loading state
+until the plugin is there, or opens at Home when it fails
+(`App::extension_failed`). `Command::InstallPlugin` unpacks a
 plugin package — an `.rkp` file, a zip archive of a plugin's folder — into
 the per-user plugins folder and `Command::RemovePlugin` deletes a user's
-plugin there (`plugins`), each as a job, checking and asking nothing and
-never writing outside that folder. `Command::InstallAvailable` is
+plugin there (`plugins`), each as a job, checking nothing and
+never writing outside that folder. Before a plugin there is loaded that the
+registry did not bring, the user is asked (`trust`): the question is put at
+the start, after an install, when the plugin is switched on and with
+`Command::AskAboutPlugin`, and *Allow* pins the SHA-256 of its folder in
+`rick.toml`. `Command::InstallAvailable` is
 **Install** on a plugin of the registry: a job of the operations area that
 downloads the package of the build that fits into the cache, holds it
 against the size and the SHA-256 the plugin list names, and unpacks it the
@@ -54,15 +64,15 @@ same way; a package that is another one is deleted and the job fails with
 *Available* view's list: why there is none, or the plugins of the list
 that fit this Rick and are in neither plugins folder. Every unpack is
 noted in `installed.toml` in the per-user plugins folder (`plugins::Record`:
-per folder the origin — `registry`, `file` or `url` — the version and the
-package's SHA-256); *Remove* drops the entry, and a start drops the
+per folder the origin — `registry`, `file` or `url` — the version, the
+package's SHA-256 and that of the folder); *Remove* drops the entry, and a start drops the
 entries whose folder is gone. `App::updates` lists the plugins of the
 per-user folder that the record marks as the registry's, that the plugin
-list has this Rick's build of, and that the host refused — built for the
-Rick before — or that the list has a higher version of; **Update** is an
+list has a build of that fits this Rick, and that the list has a higher
+version of or the host refused; **Update** is an
 install over the old folder and `Command::UpdateAll` one for each. The
-start that first finds any for a release of Rick says so
-(`Event::PluginUpdates`) and remembers the release in
+start that first finds a version of a plugin says so
+(`Event::PluginUpdates`) and remembers it in
 `registry/updates-announced` of the cache. `Command::InstallPluginFrom` is
 *Install from URL…*: the package at an `https://` address is downloaded
 and handled exactly as a file, the record noting `url` and the address. A
@@ -76,7 +86,9 @@ in `ops` see it through the `PinStore` bridge it hands them. It feeds the
 side panel — the Places list from `places.toml`, seeded from the standard
 folders on the first start and edited through `PlaceAdd`, `PlaceRemove`,
 `PlaceMove` and `PlaceEdit`; the mounted volumes polled through the
-platform, with `Eject` as a job; the cloud and network providers' rows, one
+platform, with `Eject` as a job, and with them the plugged-in drives that
+are not mounted (`MountVolume`) and network shares the system connects to
+(`ConnectShare`), both jobs that open the folder when it is there; the cloud and network providers' rows, one
 per connection; the connections themselves (`AddConnection`, `Connection`
 with connect, disconnect and remove), whose non-secret fields are
 `[[connections]]` tables of `rick.toml` and whose secrets go to the

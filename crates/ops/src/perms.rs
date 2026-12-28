@@ -8,10 +8,11 @@
 //! [`Elevate`](platform::Elevate), so the user sees one prompt, and the
 //! helper reports what they had before the same way.
 
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ext::UndoCommand;
+use ext::{UndoCommand, said, said_io, t};
 use platform::perms::helper;
 use platform::{FilePermissions, PermissionChange, Platform};
 use runtime::{JobHandle, JobRunner};
@@ -57,24 +58,23 @@ pub fn label(request: &PermissionRequest) -> String {
             || one.display().to_string(),
             |n| n.to_string_lossy().into_owned(),
         ),
-        many => format!("{} items", many.len()),
+        many => t!("job-items", count = many.len()),
     };
     let mut parts = Vec::new();
     if request.change.owner.is_some() || request.change.group.is_some() {
-        parts.push("owner");
+        parts.push(t!("job-change-owner"));
     }
     if request.change.mode.is_some() {
-        parts.push("permissions");
+        parts.push(t!("job-change-permissions"));
     }
     if request.change.acl.is_some() {
-        parts.push("access list");
+        parts.push(t!("job-change-access-list"));
     }
-    let changed = if parts.is_empty() {
-        "permissions".to_owned()
-    } else {
-        parts.join(" and ")
-    };
-    format!("Change {changed} of {what}")
+    let changed = parts
+        .into_iter()
+        .reduce(|first, second| t!("job-change-and", first = first, second = second))
+        .unwrap_or_else(|| t!("job-change-permissions"));
+    t!("job-change", changed = changed, what = what)
 }
 
 /// Starts the job for `request`: the targets, then, for a recursive
@@ -91,7 +91,7 @@ pub fn spawn(
         let progress = job.progress.clone();
         runtime::handle()
             .spawn_blocking(move || {
-                progress.report(Progress::Message("Collecting entries".to_owned()));
+                progress.report(Progress::Message(t!("job-collecting-entries")));
                 let items = expand(&request, &cancel)?;
                 apply(&*platform, items, &cancel, &progress)
             })
@@ -217,14 +217,14 @@ fn apply(
                 continue;
             }
             Err(error) => {
-                applied.failed.push((path, error.to_string()));
+                applied.failed.push((path, said(&error)));
                 continue;
             }
         };
         match platform.set_permissions(&path, &change) {
             Ok(()) => applied.previous.push((path, previous)),
             Err(Error::PermissionDenied) => refused.push(helper::Item { path, change }),
-            Err(error) => applied.failed.push((path, error.to_string())),
+            Err(error) => applied.failed.push((path, said(&error))),
         }
     }
     progress.report(Progress::Items {
@@ -237,9 +237,9 @@ fn apply(
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);
     }
-    progress.report(Progress::Message(format!(
-        "{} entries need the administrator",
-        refused.len()
+    progress.report(Progress::Message(t!(
+        "job-need-administrator",
+        count = refused.len()
     )));
     applied.elevated = true;
     let elevate: &dyn platform::Elevate = platform;
@@ -248,21 +248,48 @@ fn apply(
             applied
                 .previous
                 .extend(reply.done.into_iter().map(|d| (d.path, d.previous)));
-            applied
-                .failed
-                .extend(reply.failed.into_iter().map(|f| (f.path, f.error)));
+            applied.failed.extend(
+                reply
+                    .failed
+                    .into_iter()
+                    .map(|f| (f.path, answered(&f.error))),
+            );
             Ok(applied)
         }
         Err(error) => {
             // Nothing elevated ran; what was changed before stays changed
             // and is reported, the refused entries each with the reason.
-            let reason = error.to_string();
+            let reason = said(&error);
             applied
                 .failed
                 .extend(refused.into_iter().map(|item| (item.path, reason.clone())));
             Ok(applied)
         }
     }
+}
+
+/// What the helper's reason for an entry it could not change says to the
+/// user. The helper runs as another user and gives the reason as the text of
+/// its [`Error`], in English; the error is read back from it.
+fn answered(reason: &str) -> String {
+    for error in [Error::PermissionDenied, Error::NotFound] {
+        if error.to_string() == reason {
+            return said(&error);
+        }
+    }
+    let sentence = reason
+        .strip_prefix("unsupported: ")
+        .or_else(|| reason.strip_prefix("I/O error: "))
+        .unwrap_or(reason);
+    // The system's own errors end with their number.
+    let number = sentence
+        .rsplit_once("(os error ")
+        .and_then(|(_, rest)| rest.strip_suffix(')'))
+        .and_then(|number| number.parse().ok());
+    said_io(&match number {
+        Some(number) => io::Error::from_raw_os_error(number),
+        None => io::Error::other(sentence),
+    })
 }
 
 /// The undo step of a permission change: what every entry had before, and
@@ -331,7 +358,7 @@ impl UndoCommand for PermissionsCommand {
         spawn_items(
             jobs,
             Arc::clone(&self.platform),
-            format!("Undo {}", self.label),
+            t!("job-undo", step = self.label.as_str()),
             items,
         );
         Ok(())
@@ -375,6 +402,7 @@ mod tests {
 
     #[test]
     fn labels_name_what_changes() {
+        crate::tests::job_names();
         let r = request(vec![PathBuf::from("/a/notes.txt")], 0o644, None);
         assert_eq!(label(&r), "Change permissions of notes.txt");
         let mut r = request(vec![PathBuf::from("/a"), PathBuf::from("/b")], 0o644, None);
@@ -499,6 +527,27 @@ mod tests {
         assert_eq!(items.len(), 3, "{items:?}");
     }
 
+    /// The keys stand for the messages: no translation file is loaded.
+    #[test]
+    fn the_helpers_reason_is_said_like_any_other() {
+        for error in [
+            Error::PermissionDenied,
+            Error::NotFound,
+            Error::Unsupported("the disk said no"),
+            Error::Io(io::Error::other("the disk said no")),
+        ] {
+            assert_eq!(answered(&error.to_string()), said(&error), "{error}");
+        }
+        assert_eq!(answered("permission denied"), "error-permission-denied");
+        // An error of the system, by its number: 13 on Unix and 5 on
+        // Windows refuse the access.
+        let denied = io::Error::from_raw_os_error(if cfg!(unix) { 13 } else { 5 });
+        assert_eq!(
+            answered(&Error::Io(denied).to_string()),
+            "error-permission-denied"
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_missing_entry_is_reported_and_the_rest_goes_on() {
@@ -514,7 +563,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(applied.previous.len(), 1);
         assert_eq!(applied.failed.len(), 1);
-        assert_eq!(applied.failed[0].1, "not found");
+        assert_eq!(applied.failed[0].1, "error-not-found");
     }
 
     /// Waits for every job of `jobs` to finish.

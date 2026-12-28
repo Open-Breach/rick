@@ -12,6 +12,7 @@ repository = "https://github.com/Open-Breach/rick"
 # Kernel crates.
 types = { path = "crates/types" }
 runtime = { path = "crates/runtime" }
+sys = { path = "crates/sys" }
 platform = { path = "crates/platform" }
 ext = { path = "crates/ext" }
 vfs = { path = "crates/vfs" }
@@ -27,6 +28,14 @@ ext-preview-image = { path = "crates/ext-preview-image" }
 ext-preview-pdf = { path = "crates/ext-preview-pdf" }
 ext-preview-hex = { path = "crates/ext-preview-hex" }
 ext-preview-icons = { path = "crates/ext-preview-icons" }
+ext-preview-sheet = { path = "crates/ext-preview-sheet" }
+ext-preview-font = { path = "crates/ext-preview-font" }
+ext-preview-ebook = { path = "crates/ext-preview-ebook" }
+ext-preview-psd = { path = "crates/ext-preview-psd" }
+ext-preview-data = { path = "crates/ext-preview-data" }
+ext-preview-raw = { path = "crates/ext-preview-raw" }
+ext-preview-heic = { path = "crates/ext-preview-heic" }
+ext-preview-notebook = { path = "crates/ext-preview-notebook" }
 ext-git = { path = "crates/ext-git" }
 ext-vfs-trash = { path = "crates/ext-vfs-trash" }
 ext-vfs-archive = { path = "crates/ext-vfs-archive" }
@@ -50,7 +59,10 @@ ext-action-compare = { path = "crates/ext-action-compare" }
 ext-action-terminal = { path = "crates/ext-action-terminal" }
 ext-action-rename = { path = "crates/ext-action-rename" }
 ext-preview-3d = { path = "crates/ext-preview-3d" }
+ext-preview-mail = { path = "crates/ext-preview-mail" }
 ext-installer = { path = "crates/ext-installer" }
+plugin-abi = { path = "crates/plugin-abi" }
+plugin-sdk = { path = "crates/plugin-sdk" }
 plugins-native = { path = "crates/plugins-native" }
 plugins-registry = { path = "crates/plugins-registry" }
 xtask = { path = "crates/xtask" }
@@ -61,6 +73,9 @@ plugin-panic = { path = "crates/plugin-panic" }
 gix = { version = "0.90", default-features = false, features = ["status", "revision", "parallel", "sha1"] }
 encoding_rs = "0.8"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
+# AVIF (issue 399): decoded in Rust on `rav1d`, without the crate's command
+# line tool. `rav1d` builds its assembly with `nasm` on x86-64.
+avif-decode = { version = "3.0.0", default-features = false }
 # Vector images (issue 83): `resvg` rasterises SVG and SVGZ in pure Rust,
 # text through usvg's font database over the system fonts, embedded raster
 # images through the pure-Rust codecs. No gzip of its own: the image
@@ -76,9 +91,11 @@ icns = { version = "0.5", default-features = false, features = ["pngio"] }
 jpeg-decoder = { version = "0.3", default-features = false }
 kamadak-exif = "0.6"
 pdfium-render = { version = "0.9", default-features = false, features = ["pdfium_latest", "thread_safe"] }
-# Bundled grammars and themes with the pure-Rust regex engine; no YAML or
-# plist loading at run time.
-syntect = { version = "5", default-features = false, features = ["parsing", "default-syntaxes", "default-themes", "regex-fancy"] }
+# Bundled themes with the pure-Rust regex engine; no YAML or plist loading
+# at run time. The grammars are those of bat, packed by two-face (issue 400):
+# their licences are in about/bundled.toml.
+syntect = { version = "5", default-features = false, features = ["parsing", "default-themes", "regex-fancy"] }
+two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
 # Archives (SPEC.md "Archives and compression"): zip through `zip` with
 # DEFLATE from flate2's Rust backend and zstd; the tar family through `tar`
 # and the codec crates; 7z through the pure-Rust `sevenz-rust2`; RAR through
@@ -119,6 +136,26 @@ csv = "1"
 memchr = "2"
 pulldown-cmark = { version = "0.13", default-features = false }
 html-escape = "0.3"
+# The spreadsheet previewer (issue 402): the XML of XLSX and ODS as a
+# stream; the character sets of the XLS versions before Unicode, decoded by
+# `encoding_rs`; and compound files, which only its tests write.
+quick-xml = "0.41"
+cfb = "0.17"
+codepage = "0.1"
+# The font previewer (issue 403): `skrifa` reads a font and the outlines of
+# its glyphs, the way egui does; `tiny-skia`, which `resvg` draws with,
+# fills them; `wuff` unpacks WOFF and WOFF2.
+skrifa = "0.44"
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
+wuff = "0.2.10"
+# The database previewer (issue 405): SQLite compiled in, with only the parts
+# the plugin calls; Parquet without Arrow and without its codecs, since the
+# plugin unpacks the pages itself, within limits, with the codecs above.
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "functions", "hooks", "limits", "serialize"] }
+parquet = { version = "60.2.0", default-features = false }
+# The mail previewer (issue 408): the parts and headers of a message, with
+# the old character sets of East Asia through `encoding_rs`.
+mail-parser = { version = "1.1.1", features = ["full_encoding"] }
 # The subdirectory search plugin's parallel walker (issue 22).
 ignore = "0.4"
 # The 3D previewer (issue 19): STL through `stl_io`, OBJ through `tobj`, 3MF
@@ -129,6 +166,11 @@ tobj = { version = "4", default-features = false }
 wgpu = { version = "30", default-features = false, features = ["std", "wgsl", "vulkan", "metal", "dx12"] }
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "0.4"
+# STEP for the same plugin (issue 411): `oxideav-step` turns the surfaces into
+# triangles, over the exchange-file parser of `oxideav-ifc`. Both are young,
+# so the versions are pinned and what they leave out is counted.
+oxideav-step = { version = "=0.0.2", default-features = false }
+oxideav-ifc = { version = "=0.0.5", default-features = false }
 id3 = { version = "1", default-features = false }
 gstreamer = "0.25"
 gstreamer-app = "0.25"
@@ -148,8 +190,13 @@ anyhow = "1"
 # The command line of the binary (specs/system-integration.md §4): the core
 # subcommands by derive, the plugins' added from their manifests.
 clap = { version = "4", features = ["derive"] }
-# The platform keychain (SPEC.md "Package layout": `Secrets`, 0.2).
-keyring = "4"
+# The platform keychain (SPEC.md "Package layout": `Secrets`, 0.2): the
+# interface and one store per operating system. Not the `keyring` crate,
+# which brings the same but holds the Linux store on zbus 5 (4.2).
+keyring-core = "1"
+zbus-secret-service-keyring-store = { version = "2", default-features = false, features = ["crypto-rust", "rt-tokio"] }
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
+windows-native-keyring-store = "1"
 # The provider plugins of issue 21 and the SSH plugin of issue 34. SSH
 # through russh, with ring as the one crypto library of the process (the
 # cloud plugins' TLS uses it too), no aws-lc; the clouds through reqwest
@@ -185,6 +232,9 @@ blake3 = "1"
 fluent-bundle = "0.16"
 unic-langid = "0.9"
 sys-locale = "0.3"
+# Where a name can be cut without cutting inside a character; egui itself
+# lays text out with it.
+unicode-segmentation = "1.13"
 hex = "0.4"
 base64 = "0.22"
 percent-encoding = "2"
@@ -196,6 +246,9 @@ jiff = "0.2"
 # (SPEC.md *Dates*): how a locale writes a date, its month and weekday names.
 pure-rust-locales = "0.8"
 eframe = "0.36"
+# The window library eframe runs on, for the one key egui does not know
+# (`ui_egui::menu_key`). eframe picks its features.
+winit = { version = "0.30", default-features = false }
 egui = "0.36"
 # The font parser egui renders with, for checking a system font file.
 ab_glyph = "0.2"
@@ -215,12 +268,12 @@ objc2-foundation = { version = "0.3", default-features = false }
 objc2-app-kit = { version = "0.3", default-features = false }
 raw-window-handle = "0.6"
 rayon = "1"
-rfd = { version = "0.16", default-features = false }
+rfd = { version = "0.18", default-features = false }
 # The session bus, for the `org.freedesktop.FileManager1` service the
 # running instance owns on Linux (specs/system-integration.md §7.1): pure
-# Rust, on the one tokio runtime, and the version `rfd`'s portal backend
-# and the keychain already bring, so the lock file gains nothing.
-zbus = { version = "5", default-features = false, features = ["tokio"] }
+# Rust, on the one tokio runtime. The keychain is on the same version;
+# egui's screen reader support alone still brings zbus 5 (deny.toml).
+zbus = { version = "6.9", default-features = false, features = ["service", "tokio"] }
 rustix = { version = "1", default-features = false }
 semver = "1"
 serde = { version = "1", features = ["derive"] }
@@ -245,6 +298,10 @@ wayland-backend = { version = "0.3", features = ["client_system"] }
 # token a second launch received from its launcher (issue 103).
 wayland-protocols = { version = "0.32", default-features = false, features = ["client", "staging"] }
 x11rb = "0.13"
+# The Wayland clipboard for file lists: several types in one offer, which
+# `arboard` cannot write. The crate `arboard` itself goes through for text,
+# so the lock file gains nothing.
+wl-clipboard-rs = "0.9"
 windows = "0.62"
 # Named directly for the `implement` macro, which spells out its paths.
 windows-core = "0.62"
@@ -270,3 +327,9 @@ debug = "line-tables-only"
 
 [profile.test]
 debug = "line-tables-only"
+
+# rav1d 1.1.0 ends the whole process on a damaged picture (its issue 1497).
+# The fix is in 1.1.1, which is not published yet: this is its commit. Drop
+# the entry, and the git source in deny.toml, once 1.1.1 is on crates.io.
+[patch.crates-io]
+rav1d = { git = "https://github.com/memorysafety/rav1d", rev = "570ea3be127c0ab01793c4da04ec409e56333ba6" }

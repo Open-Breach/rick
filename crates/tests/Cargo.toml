@@ -14,6 +14,14 @@ autotests = false
 name = "main"
 path = "tests/main.rs"
 
+# One start of Rick with the plugins of a folder, timed, in a process that
+# holds no plugin yet: what the benchmark `startup-plugins` runs.
+[[bin]]
+name = "start-with-plugins"
+path = "src/bin/start-with-plugins.rs"
+test = false
+doc = false
+
 [dependencies]
 egui_kittest = { workspace = true }
 types = { workspace = true }
@@ -39,14 +47,11 @@ ext-vfs-archive = { workspace = true }
 # that its acceptance tests run against on every OS.
 ext-ssh = { workspace = true, features = ["fake-sshd"] }
 # The cloud provider plugins of issue 21, linked for the acceptance
-# tests against the containers and built as library files beside the
-# test binaries for the host to load.
+# tests against the containers.
 ext-vfs-s3 = { workspace = true }
 ext-vfs-azure = { workspace = true }
 ext-vfs-gcs = { workspace = true }
-# The previewer plugins of issue 18: linked for their fixture generators
-# and built as library files beside the test binaries, which the host
-# loads from a temporary plugins directory.
+# The previewer plugins of issue 18: linked for their fixture generators.
 ext-preview-office = { workspace = true }
 ext-preview-media = { workspace = true }
 ext-preview-archive = { workspace = true, features = ["fixtures"] }
@@ -64,8 +69,7 @@ ext-svn = { workspace = true }
 # The ZFS plugin (specs/ext-zfs.md), tested against a scripted
 # `zfs` and a fixture tree; the real-pool test is opt-in.
 ext-zfs = { workspace = true }
-# The action plugins of issue 23: linked for the headless acceptance tests
-# and built as library files beside the test binaries for the host.
+# The action plugins of issue 23: linked for the headless acceptance tests.
 ext-action-compress = { workspace = true }
 ext-action-compare = { workspace = true }
 ext-action-terminal = { workspace = true }
@@ -74,12 +78,32 @@ ext-action-rename = { workspace = true }
 ext-preview-3d = { workspace = true }
 # The icon container previewer plugin of issue 84, the same way.
 ext-preview-icons = { workspace = true }
+# The spreadsheet previewer plugin of issue 402, the same way.
+ext-preview-sheet = { workspace = true }
+# The font previewer plugin of issue 403, the same way.
+ext-preview-font = { workspace = true }
+ext-preview-ebook = { workspace = true }
+# The Photoshop previewer plugin of issue 407, the same way.
+ext-preview-psd = { workspace = true }
+# The database previewer plugin of issue 405, the same way, and the library
+# that makes the databases its tests open.
+ext-preview-data = { workspace = true }
+rusqlite = { workspace = true }
+# The camera RAW previewer plugin of issue 406, the same way.
+ext-preview-raw = { workspace = true }
+# The HEIC previewer plugin of issue 399, the same way.
+ext-preview-heic = { workspace = true }
+# The mail previewer plugin of issue 408, the same way.
+ext-preview-mail = { workspace = true }
+# The notebook previewer plugin of issue 409, the same way.
+ext-preview-notebook = { workspace = true }
 # The tarball installer of issue 44, with its generated fixture archives.
 ext-installer = { workspace = true, features = ["fixtures"] }
+plugin-abi = { workspace = true }
 plugins-native = { workspace = true }
 plugins-registry = { workspace = true, features = ["fixtures"] }
-# The fixture plugins, built as library files beside the test binaries and
-# loaded from there; never named in the test code.
+# The fixture plugins, linked for what the tests compare with. Their
+# libraries are built like every plugin's, by `xtask::boundary`.
 plugin-probe = { workspace = true }
 plugin-panic = { workspace = true }
 image = { workspace = true }
@@ -106,7 +130,7 @@ blake3 = { workspace = true }
 hex = { workspace = true }
 toml = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true, features = ["rt", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "time"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 
@@ -114,6 +138,8 @@ tracing-subscriber = { workspace = true }
 # The tests that write the same process-wide state take turns
 # (`#[serial]`); see `tests/main.rs`.
 serial_test = { workspace = true }
+# The TLS server the clouds' plugins are tried against.
+rustls = { workspace = true }
 # The packaging of `cargo xtask package`, run on real plugin libraries: the
 # packages it makes are installed and loaded (issue 250).
 xtask = { workspace = true }

@@ -9,11 +9,11 @@
 //! current), and the methods the application calls when the list changes
 //! or the user picks *Connect*, *Disconnect* or *Remove* on a row. The application owns the
 //! list: the non-secret fields go into `rick.toml`, a field of
-//! [`ConnectionFieldKind::Secret`] into the platform keychain under
+//! [`FieldKind::Secret`] into the platform keychain under
 //! [`secret_key`], and the connector is handed the list through
 //! [`Connector::update`] at start and after every change. The connector
-//! reads a secret through `platform::Secrets` when it needs one, never
-//! from a file.
+//! reads a secret through [`Host::get_secret`](crate::Host::get_secret)
+//! when it needs one, never from a file.
 //!
 //! The dialogue is one generic form, and a connector can make it react
 //! (API 24): after each edit the dialogue hands [`Connector::react`] the
@@ -46,8 +46,7 @@
 //! use std::sync::{Arc, Mutex};
 //!
 //! use ext::{
-//!     Connection, ConnectionField, ConnectionSchema, Connector, ConnectionFieldKind, Text,
-//!     async_trait, secret_key,
+//!     Connection, ConnectionSchema, Connector, Field, Text, async_trait, secret_key,
 //! };
 //! use types::{Error, ProviderId};
 //!
@@ -83,8 +82,8 @@
 //!     schema: ConnectionSchema {
 //!         title: Text("demo"),
 //!         fields: vec![
-//!             ConnectionField { key: "host", label: Text("host"), kind: ConnectionFieldKind::Text { default: String::new() }, required: true },
-//!             ConnectionField { key: "token", label: Text("token"), kind: ConnectionFieldKind::Secret, required: false },
+//!             Field::text("host", Text("host"), "", "").required(),
+//!             Field::secret("token", Text("token")),
 //!         ],
 //!     },
 //!     connections: Mutex::new(Vec::new()),
@@ -266,10 +265,13 @@
 //! ```
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use types::{CancelToken, Error, ProviderId};
+
+use crate::field::{Field, FieldKind};
 
 /// The section of the side panel a kind of connection is added in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -300,17 +302,19 @@ impl ConnectionSection {
     }
 }
 
-/// A kind of connection an extension adds to *Add…* in the side panel, as
-/// its manifest declares it: one of the triggers by which Rick can say
+/// A kind of connection an extension adds to *Connect…* in the side panel,
+/// as its manifest declares it: one of the triggers by which Rick can say
 /// what a plugin is for without having it (specs/plugin-distribution.md
 /// §5). `plugin.toml` carries each as a `[[connections]]` table.
 ///
 /// ```
 /// use ext::{ConnectionSection, ConnectionSpec};
+/// use types::ProviderId;
 ///
 /// const S3: ConnectionSpec = ConnectionSpec {
+///     provider: ProviderId("s3"),
 ///     section: ConnectionSection::Cloud,
-///     title: "S3",
+///     title: "Amazon S3",
 /// };
 /// assert_eq!(S3.section.name(), "cloud");
 /// assert_eq!(ConnectionSection::named("network"), Some(ConnectionSection::Network));
@@ -318,74 +322,30 @@ impl ConnectionSection {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ConnectionSpec {
-    /// The section whose *Add…* lists the kind.
+    /// The provider the connections of the kind belong to. What it lists
+    /// at its root is listed in `section`.
+    pub provider: ProviderId,
+    /// The section its connections are listed in.
     pub section: ConnectionSection,
-    /// The kind's title there, in English: what the entry reads once the
-    /// plugin is loaded (the English of its [`ConnectionSchema::title`]).
+    /// The kind's title in the menu of the side panel's *Connect…*, in
+    /// English, whether the plugin is loaded or only suggested. Its
+    /// dialogue is named by [`ConnectionSchema::title`].
     pub title: &'static str,
-}
-
-/// How a field of the *Add connection…* dialogue is edited and stored.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ConnectionFieldKind {
-    /// A line of text, kept in `rick.toml`.
-    Text {
-        /// The value the dialogue starts with.
-        default: String,
-    },
-    /// A whole number within bounds, kept in `rick.toml` as text.
-    Integer {
-        /// The value the dialogue starts with.
-        default: i64,
-        /// The smallest accepted value.
-        min: i64,
-        /// The largest accepted value.
-        max: i64,
-    },
-    /// A checkbox, kept in `rick.toml` as `true` or `false`.
-    Bool {
-        /// The value the dialogue starts with.
-        default: bool,
-    },
-    /// A path on the local disk (a key file), kept in `rick.toml`.
-    Path,
-    /// A password, key or token: typed masked, kept in the platform
-    /// keychain under [`secret_key`], never in a file.
-    Secret,
-    /// One of a list, kept in `rick.toml` as the option's text; an empty
-    /// option means none. The options are computed when the schema is
-    /// asked for, so they can name the other connections (a jump host).
-    Choice {
-        /// The options, in display order.
-        options: Vec<String>,
-        /// Index into `options` of the one the dialogue starts with.
-        default: usize,
-    },
-}
-
-/// One field of a provider's connection dialogue.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConnectionField {
-    /// The key in `rick.toml` and in [`Connection::settings`], or the
-    /// last part of the keychain key for a secret.
-    pub key: &'static str,
-    /// The label in the dialogue: a Fluent key, read live.
-    pub label: crate::Text,
-    /// How it is edited and stored.
-    pub kind: ConnectionFieldKind,
-    /// Whether the dialogue refuses an empty value.
-    pub required: bool,
 }
 
 /// What a provider's *Add connection…* dialogue asks for. The connection's
 /// name is asked for by the application itself and is not a field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectionSchema {
-    /// The provider's name in the *Add connection…* menu ("S3", "SFTP"): a
-    /// Fluent key, read live.
+    /// The provider's name in its dialogue ("S3", "SFTP"), *Add S3
+    /// connection*: a Fluent key, read live.
     pub title: crate::Text,
-    /// The fields, in display order.
-    pub fields: Vec<ConnectionField>,
+    /// The fields, in display order, labelled by Fluent keys. The
+    /// options of a choice are computed when the schema is asked for, so
+    /// they can name the other connections (a jump host). A
+    /// [`FieldKind::Secret`] goes into the keychain, any other field into
+    /// `rick.toml` as text.
+    pub fields: Vec<Field>,
 }
 
 impl ConnectionSchema {
@@ -393,13 +353,13 @@ impl ConnectionSchema {
     pub fn secret_fields(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.fields
             .iter()
-            .filter(|f| f.kind == ConnectionFieldKind::Secret)
+            .filter(|f| f.kind == FieldKind::Secret)
             .map(|f| f.key)
     }
 
     /// The field called `key`.
     #[must_use]
-    pub fn field(&self, key: &str) -> Option<&ConnectionField> {
+    pub fn field(&self, key: &str) -> Option<&Field> {
         self.fields.iter().find(|f| f.key == key)
     }
 }
@@ -411,7 +371,7 @@ pub struct Connection {
     /// The name the user gave it; unique within the provider, and the
     /// folder the provider lists it as at its root.
     pub name: String,
-    /// The non-secret fields, by [`ConnectionField::key`]; a field left
+    /// The non-secret fields, by [`Field::key`]; a field left
     /// empty is absent.
     pub settings: BTreeMap<String, String>,
 }
@@ -431,9 +391,9 @@ impl Connection {
 /// [`Connector::react`] when the dialogue opens and after each edit.
 #[derive(Debug, Clone, Copy)]
 pub struct ConnectionForm<'a> {
-    /// The fields by [`ConnectionField::key`] with their values as typed;
-    /// a `Bool` holds `true` or `false`. The fields of
-    /// [`ConnectionFieldKind::Secret`] are not in it: a secret reaches no
+    /// The fields by [`Field::key`] with their values as typed;
+    /// a checkbox holds `true` or `false`. The fields of
+    /// [`FieldKind::Secret`] are not in it: a secret reaches no
     /// reaction.
     pub values: &'a BTreeMap<String, String>,
     /// The keys of the fields the user edited by hand, in this dialogue or,
@@ -523,7 +483,7 @@ pub struct ConnectionTestForm<'a> {
     /// field left empty then stands for the one in the keychain under
     /// [`secret_key`]. `None` in *Add connection…*.
     pub name: Option<&'a str>,
-    /// Every field by [`ConnectionField::key`] as typed, trimmed, the
+    /// Every field by [`Field::key`] as typed, trimmed, the
     /// secrets included; a field left empty is absent. A typed secret is
     /// for the test alone: it goes into no file and no log.
     pub values: &'a BTreeMap<String, String>,
@@ -558,8 +518,9 @@ pub enum CheckOutcome {
     /// The check did not pass, and for this connection that is not a
     /// failure: it is shown as information, with its detail.
     Info,
-    /// The check was not run: one it depends on failed, or the test was
-    /// cancelled first.
+    /// The check was not run: one it depends on failed, the test was
+    /// cancelled first, or the service refused the request without
+    /// settling it.
     NotRun,
 }
 
@@ -612,8 +573,9 @@ pub trait Connector: Send + Sync + 'static {
     /// The connections as the application keeps them, once at start and
     /// after every change: the connector keeps them for its provider's
     /// root listing and path resolution, drops the state of a connection
-    /// that went, and fetches a secret through `platform::Secrets` when a
-    /// connection is used.
+    /// that went, and fetches a secret through
+    /// [`Host::get_secret`](crate::Host::get_secret) when a connection is
+    /// used.
     fn update(&self, connections: Vec<Connection>);
 
     /// Opens or verifies the connection `name`: authenticates, lists the
@@ -631,7 +593,22 @@ pub trait Connector: Send + Sync + 'static {
     fn disconnect(&self, name: &str);
 
     /// Whether `name` has an open session, or a verified client, right now.
+    /// The interface asks on its own thread, so the connector answers from
+    /// what it holds and waits for nothing. The answer may be kept until the
+    /// connector says that it changed ([`on_change`](Self::on_change)).
     fn is_connected(&self, name: &str) -> bool;
+
+    /// Has the connector call `tell` whenever
+    /// [`is_connected`](Self::is_connected) may answer otherwise than before
+    /// for one of its connections: after one was opened, by the user or by a
+    /// listing, after one was closed, by the user, by the service or for
+    /// being idle, and after an [`update`](Self::update) that dropped one.
+    /// It is called from any thread, once the new answer holds; a later
+    /// `tell` replaces an earlier one. A connector that does nothing here is
+    /// taken at its first answers where they are kept.
+    fn on_change(&self, tell: Arc<dyn Fn() + Send + Sync>) {
+        let _ = tell;
+    }
 
     /// What the dialogue does after an edit: asked when it opens, each
     /// time the user changes a field, when a field typed in is left and

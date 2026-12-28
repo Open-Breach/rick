@@ -14,9 +14,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use app::{App, Command, Config, Event};
+use app::{App, Command, Config};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use ext::{
     API_VERSION, Availability, Capabilities, Extension, Manifest, Platforms, Points, Query,
     QueryKind, Registry, SearchHit, SearchIndex, SearchScope, Version,
@@ -25,56 +25,13 @@ use futures::StreamExt;
 use futures::stream;
 use model::JobState;
 use platform::{ConfigDir, Fake};
-use plugins_native::{Host, Library, MANIFEST_FILE, Options, PluginStatus, Source};
+use plugins_native::{Host, Options, PluginStatus, Source};
 use tests::local;
 use types::{CancelToken, Entry, Error, ExtId};
 use ui_egui::{EguiHost, RickUi};
 
-/// The directory the test binary runs from, where cargo puts every
-/// dependency's `cdylib` under its plain name.
-fn deps_dir() -> PathBuf {
-    let exe = std::env::current_exe().unwrap_or_else(|e| panic!("{e}"));
-    exe.parent()
-        .unwrap_or_else(|| panic!("no parent of {}", exe.display()))
-        .to_owned()
-}
-
-/// Installs the library of the crate `stem` as a plugin into `plugins_dir`
-/// with the manifest the bundler would write.
-fn install(plugins_dir: &Path, stem: &str) {
-    let library = deps_dir().join(format!(
-        "{}{stem}{}",
-        std::env::consts::DLL_PREFIX,
-        std::env::consts::DLL_SUFFIX
-    ));
-    assert!(library.is_file(), "not built: {}", library.display());
-    let mut toml = plugins_native::describe(&library).unwrap_or_else(|e| panic!("{e}"));
-    toml.library = Library::for_crate(stem);
-    let dir = plugins_dir.join(&toml.id);
-    toml.write(&dir.join(MANIFEST_FILE))
-        .unwrap_or_else(|e| panic!("{e}"));
-    let file = toml
-        .library
-        .for_os(std::env::consts::OS)
-        .unwrap_or_else(|| panic!("no library name for this OS"));
-    fs::copy(&library, dir.join(file)).unwrap_or_else(|e| panic!("{e}"));
-}
-
-/// Runs the app's loop until nothing has arrived for a while.
-fn settle(app: &mut App, events: &mut Vec<Event>) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    runtime::block_on(async {
-        loop {
-            let quiet = tokio::time::timeout(Duration::from_millis(200), app.tick(events))
-                .await
-                .is_err();
-            if quiet && !app.is_busy() {
-                break;
-            }
-            assert!(Instant::now() < deadline, "did not settle: {app:?}");
-        }
-    });
-}
+use crate::boundary::{self, install_library, library};
+use crate::plugins::settle;
 
 /// Twenty nested levels with one `foo` each, under `root/sub`.
 fn nested(root: &Path) {
@@ -94,7 +51,7 @@ fn nested(root: &Path) {
 fn the_walk_plugin_streams_the_subtree_search_through_the_host() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let plugins = dir.path().join("plugins");
-    install(&plugins, "ext_search_walk");
+    install_library(&plugins, library("ext_search_walk"));
     let host = Host::load(&Options {
         dirs: vec![(Source::BesideBinary, plugins)],
         ..Options::default()
@@ -196,15 +153,22 @@ fn the_walk_plugin_streams_the_subtree_search_through_the_host() {
 struct FixedIndex {
     manifest: Manifest,
     hits: Vec<Entry>,
+    text: &'static str,
 }
 
 impl FixedIndex {
     fn new(hits: Vec<Entry>) -> Arc<Self> {
+        Self::holding(hits, "")
+    }
+
+    /// The same with `text` inside every one of the files.
+    fn holding(hits: Vec<Entry>, text: &'static str) -> Arc<Self> {
         Arc::new(Self {
             manifest: Manifest {
                 id: ExtId("search-fixed"),
                 name: "Fixed index",
                 description: "",
+                icon: "",
                 version: Version::new(0, 1, 0),
                 api_version: API_VERSION,
                 requires: Capabilities::empty(),
@@ -212,10 +176,12 @@ impl FixedIndex {
                 platforms: Platforms::ALL,
                 previews: &[],
                 markers: &[],
+                permissions: &[],
                 connections: &[],
                 commands: &[],
             },
             hits,
+            text,
         })
     }
 }
@@ -225,12 +191,12 @@ impl Extension for FixedIndex {
         &self.manifest
     }
     fn register(&self, reg: &mut Registry) -> Result<(), Error> {
-        reg.search_index(Arc::new(FixedSearch(self.hits.clone())));
+        reg.search_index(Arc::new(FixedSearch(self.hits.clone(), self.text)));
         Ok(())
     }
 }
 
-struct FixedSearch(Vec<Entry>);
+struct FixedSearch(Vec<Entry>, &'static str);
 
 impl SearchIndex for FixedSearch {
     fn id(&self) -> ExtId {
@@ -251,7 +217,10 @@ impl SearchIndex for FixedSearch {
         let hits: Vec<SearchHit> = self
             .0
             .iter()
-            .filter(|e| e.name.to_lowercase().contains(&needle))
+            .filter(|e| match q.kind {
+                QueryKind::Content => self.1.contains(&needle),
+                _ => e.name.to_lowercase().contains(&needle),
+            })
             .map(|e| SearchHit {
                 entry: e.clone(),
                 snippet: None,
@@ -429,6 +398,143 @@ fn the_search_box_lists_index_hits_with_their_paths_and_opens_one() {
     assert!(step_until(&mut harness, Duration::from_secs(2), |h| {
         h.state().app().model().index_search.text.is_empty()
     }));
+}
+
+/// A window on `start` with `extensions`, settled.
+fn window_on(start: &Path, extensions: Vec<Arc<dyn Extension>>) -> Harness<'static, RickUi> {
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let host = Arc::new(EguiHost::new());
+    let app = App::new(Config {
+        platform: fake.clone(),
+        ui: host.clone(),
+        extensions,
+        config_dir: Some(fake.config_dir()),
+        start: Some(local(start)),
+    });
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1100.0, 720.0))
+        .build_eframe(move |cc| RickUi::new(app, host, &cc.egui_ctx));
+    settle_ui(&mut harness);
+    harness
+}
+
+/// *Contents* above the hits asks the index for the text inside the files:
+/// the box stays open, the folder's own names go, and the next search is
+/// by name again.
+#[test]
+fn the_search_box_searches_the_contents_through_the_index() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let here = dir.path().join("here");
+    fs::create_dir_all(&here).unwrap_or_else(|e| panic!("{e}"));
+    fs::write(here.join("notice period.txt"), "x").unwrap_or_else(|e| panic!("{e}"));
+    let contract = dir.path().join("contract.pdf");
+    fs::write(&contract, "x").unwrap_or_else(|e| panic!("{e}"));
+    let index = FixedIndex::holding(entries_of(&[contract]), "notice period");
+    let mut harness = window_on(&here, vec![index]);
+    let search = |harness: &mut Harness<'_, RickUi>| {
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::P);
+        harness.step();
+        harness.event(egui::Event::Text("notice period".to_owned()));
+        assert!(step_until(harness, Duration::from_secs(5), |h| {
+            h.state().app().model().index_search.done
+                && h.state().app().model().index_search.text == "notice period"
+                && h.query_by_label("Contents").is_some()
+        }));
+        harness.step();
+    };
+    let rows = |harness: &Harness<'_, RickUi>| -> Vec<String> {
+        dropdown(harness)
+            .rows
+            .into_iter()
+            .map(|r| r.label)
+            .collect()
+    };
+    search(&mut harness);
+    assert_eq!(rows(&harness), ["notice period.txt"], "by name");
+
+    let at = harness.get_by_label("Contents").rect().center();
+    click_at(&mut harness, at);
+    assert!(step_until(&mut harness, Duration::from_secs(5), |h| {
+        h.state().app().model().index_search.hits.len() == 1
+    }));
+    harness.step();
+    assert!(
+        harness.state().search_active(),
+        "the box keeps the keyboard"
+    );
+    assert_eq!(rows(&harness), ["contract.pdf"], "by contents");
+
+    harness.key_press(egui::Key::Escape);
+    harness.step();
+    search(&mut harness);
+    assert_eq!(rows(&harness), ["notice period.txt"], "by name again");
+}
+
+/// Without an index *Contents* is there, cannot be chosen, and says what to
+/// use in its place.
+#[test]
+fn without_an_index_contents_cannot_be_chosen() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    fs::write(dir.path().join("plan.md"), "x").unwrap_or_else(|e| panic!("{e}"));
+    let mut harness = window_on(dir.path(), Vec::new());
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::P);
+    harness.step();
+    harness.event(egui::Event::Text("plan".to_owned()));
+    harness.step();
+    harness.step();
+    let contents = harness.get_by_label("Contents");
+    assert!(contents.accesskit_node().is_disabled());
+    let at = contents.rect().center();
+    click_at(&mut harness, at);
+    harness.step();
+    assert_eq!(dropdown(&harness).rows[0].label, "plan.md", "still by name");
+    harness.event(egui::Event::PointerMoved(at));
+    assert!(step_until(&mut harness, Duration::from_secs(5), |h| {
+        h.query_by_label_contains("No search index was found")
+            .is_some()
+    }));
+}
+
+/// The footer's search in the subfolders, through the real walk: the
+/// toggle for the contents is there while it is on.
+#[test]
+fn the_footer_searches_inside_the_files_of_the_subfolders() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let deep = dir.path().join("a/b");
+    fs::create_dir_all(&deep).unwrap_or_else(|e| panic!("{e}"));
+    fs::write(deep.join("contract.txt"), "the Notice Period").unwrap_or_else(|e| panic!("{e}"));
+    fs::write(deep.join("other.txt"), "nothing").unwrap_or_else(|e| panic!("{e}"));
+    let mut harness = window_on(
+        dir.path(),
+        vec![Arc::new(ext_search_walk::WalkExtension::new())],
+    );
+    // Both toggles are in the filter field, which the icon opens.
+    assert!(harness.query_by_label("Include subfolders").is_none());
+    harness.get_by_label("Filter").click();
+    settle_ui(&mut harness);
+    assert!(harness.query_by_label("Search inside files").is_none());
+    harness.get_by_label("Include subfolders").click();
+    harness.step();
+    harness.step();
+    harness.get_by_label("Search inside files").click();
+    harness.step();
+    let pane = harness.state().app().model().focused;
+    harness.state_mut().app_mut().handle(
+        Command::Filter {
+            pane,
+            text: "notice period".into(),
+        },
+        &mut Vec::new(),
+    );
+    settle_ui(&mut harness);
+    let (_, tab) = harness
+        .state()
+        .app()
+        .model()
+        .active_tab(pane)
+        .unwrap_or_else(|| panic!("tab"));
+    let names: Vec<&str> = tab.rows().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["contract.txt"]);
 }
 
 /// The dropdown has a width of its own, grows with its rows, and its rows
@@ -699,7 +805,7 @@ fn thirty_notes() -> (Harness<'static, RickUi>, tempfile::TempDir) {
     assert_eq!(drawn.rows.len(), 30);
     assert_eq!(drawn.selected, 0);
     assert!(
-        drawn.card.height() < 13.0 * 30.0,
+        drawn.card.height() < 13.0 * 30.0 + ui_egui::search::CHOICE_BAND,
         "twelve rows at once: {:?}",
         drawn.card
     );
@@ -762,7 +868,11 @@ fn the_arrow_keys_move_the_highlight_past_a_resting_pointer_and_out_of_view() {
 fn the_wheel_and_the_scroll_bar_reach_every_row_and_keep_the_dropdown_open() {
     let (mut harness, _dir) = thirty_notes();
     let card = dropdown(&harness).card;
-    let top = egui::pos2(card.center().x, card.top() + 20.0);
+    // On the first row, below the choice between names and contents.
+    let top = egui::pos2(
+        card.center().x,
+        card.top() + ui_egui::search::CHOICE_BAND + 20.0,
+    );
     harness.event(egui::Event::PointerMoved(top));
     harness.step();
     for _ in 0..40 {
@@ -872,15 +982,78 @@ fn without_an_index_the_search_box_searches_the_current_location_alone() {
     assert!(search.text.is_empty() && search.done && search.hits.is_empty());
 }
 
+/// An entry of the folder picked from the dropdown comes into view and is
+/// selected, in a grouped list too: its group opens when it is collapsed.
+#[test]
+fn a_picked_entry_comes_into_view_in_a_grouped_list() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    for n in 0..200 {
+        let kind = ["zzz", "aaa"][n % 2];
+        fs::write(dir.path().join(format!("f{n:03}.{kind}")), "x")
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
+    let mut harness = window_on(dir.path(), Vec::new());
+    let pane = harness.state().app().model().focused;
+    let by = Some(model::Column::Type);
+    let run = |harness: &mut Harness<'_, RickUi>, command| {
+        harness
+            .state_mut()
+            .app_mut()
+            .handle(command, &mut Vec::new());
+        settle_ui(harness);
+    };
+    run(&mut harness, Command::GroupBy { pane, by });
+    for (name, collapse) in [("f050.zzz", false), ("f151.aaa", false), ("f120.zzz", true)] {
+        if collapse {
+            let groups = harness
+                .state()
+                .app()
+                .model()
+                .active_tab(pane)
+                .and_then(|(_, tab)| tab.grouping());
+            for group in groups.iter().flat_map(|g| g.groups()) {
+                run(
+                    &mut harness,
+                    Command::CollapseGroup {
+                        pane,
+                        group: group.key.clone(),
+                        collapsed: true,
+                    },
+                );
+            }
+        }
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::P);
+        harness.step();
+        harness.event(egui::Event::Text(name.to_owned()));
+        harness.step();
+        harness.step();
+        harness.key_press(egui::Key::Enter);
+        settle_ui(&mut harness);
+        let (_, tab) = harness
+            .state()
+            .app()
+            .model()
+            .active_tab(pane)
+            .unwrap_or_else(|| panic!("tab"));
+        let selected: Vec<&str> = tab.selected().map(|e| e.name.as_str()).collect();
+        assert_eq!(selected, [name]);
+        assert!(harness.query_by_label(name).is_some(), "{name} not in view");
+    }
+}
+
 /// Whether `RICK_REQUIRE_<name>` says the service must be there.
 fn required(name: &str) -> bool {
     std::env::var_os(format!("RICK_REQUIRE_{name}")).is_some()
 }
 
+/// How long a service may take to index a new file: as long as the machine
+/// is busy with something else, which says nothing of the connector.
+const INDEXED_WITHIN: Duration = Duration::from_secs(300);
+
 /// A connector against its real service: present or not as the probe
 /// says, and when present a query answers. With `RICK_SEARCH_FIXTURE` set
 /// to a directory the service indexes, a file written there is found by
-/// name within a minute and a half, with its path; without, a broad query
+/// name within [`INDEXED_WITHIN`], with its path; without, a broad query
 /// must just complete.
 fn real_service(name: &str, index: &dyn SearchIndex, probe: bool) {
     if !probe {
@@ -926,7 +1099,15 @@ fn real_service(name: &str, index: &dyn SearchIndex, probe: bool) {
     let stem = format!("ricksearch{stamp}");
     let file = fixture.join(format!("{stem}.txt"));
     fs::write(&file, "indexed by rick's test\n").unwrap_or_else(|e| panic!("{e}"));
-    let deadline = Instant::now() + Duration::from_secs(90);
+    if name == "SPOTLIGHT" {
+        // It takes its time with a new file while the disk is busy, as it is
+        // after a build. Asked for by name the file comes first; the answer
+        // is not waited for, as it says only that the file was taken.
+        let mut import = std::process::Command::new("mdimport");
+        import.arg(&file);
+        std::thread::spawn(move || println!("mdimport: {:?}", import.output()));
+    }
+    let deadline = Instant::now() + INDEXED_WITHIN;
     let started = Instant::now();
     loop {
         let hits = collect(&stem, Some(fixture.clone())).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -941,7 +1122,7 @@ fn real_service(name: &str, index: &dyn SearchIndex, probe: bool) {
         }
         assert!(
             Instant::now() < deadline,
-            "{name} did not index {} within 90 s",
+            "{name} did not index {} within {INDEXED_WITHIN:?}",
             file.display()
         );
         std::thread::sleep(Duration::from_secs(1));
@@ -949,11 +1130,29 @@ fn real_service(name: &str, index: &dyn SearchIndex, probe: bool) {
     let _ = fs::remove_file(&file);
 }
 
-// Probing takes the connector's attention report back where the tools
-// are installed, and the report is one for the process: not while
-// `tracker_missing` reads the one it made.
+/// The same for the plugin that ships, of the crate `stem`, once its own
+/// probe has answered.
+fn shipped_service(name: &str, stem: &str) {
+    let Some(plugin) = boundary::shipped(stem) else {
+        println!("{stem} is for other platforms; test skipped");
+        return;
+    };
+    let mut registry = Registry::new();
+    registry.load(&*plugin).unwrap_or_else(|e| panic!("{e}"));
+    let index = &registry.search_indexes()[0];
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let probe = loop {
+        match index.availability() {
+            Availability::Disabled(why) if why.ends_with("has not answered yet") => {}
+            answer => break answer == Availability::Enabled,
+        }
+        assert!(Instant::now() < deadline, "{name}: no answer to the probe");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    real_service(name, &**index, probe);
+}
+
 #[test]
-#[serial_test::serial(tracker_attention)]
 fn tracker_answers_through_its_real_service_where_it_runs() {
     let index = ext_search_tracker::TrackerIndex::new(Arc::new(ext_search_tracker::Process));
     let probe = runtime::block_on(index.probe());
@@ -979,4 +1178,156 @@ fn windows_search_answers_through_its_real_service_where_it_runs() {
     let index = ext_search_windows::WindowsSearchIndex::new(Arc::new(ext_search_windows::Process));
     let probe = runtime::block_on(index.probe());
     real_service("WINDOWS_SEARCH", &index, probe);
+}
+
+#[test]
+fn the_tracker_plugin_that_ships_answers_through_its_real_service() {
+    shipped_service("TRACKER", "ext_search_tracker");
+}
+
+#[test]
+fn the_baloo_plugin_that_ships_answers_through_its_real_service() {
+    shipped_service("BALOO", "ext_search_baloo");
+}
+
+#[test]
+fn the_spotlight_plugin_that_ships_answers_through_its_real_service() {
+    shipped_service("SPOTLIGHT", "ext_search_spotlight");
+}
+
+#[test]
+fn the_windows_search_plugin_that_ships_answers_through_its_real_service() {
+    shipped_service("WINDOWS_SEARCH", "ext_search_windows");
+}
+
+/// Names the folder of the stand-ins below, in the environment of the
+/// process that finds nothing else on its `PATH`.
+#[cfg(unix)]
+const TOOLS: &str = "RICK_TEST_TOOLS";
+
+/// An app with the plugins of `dir`, in a process without any other tool.
+#[cfg(unix)]
+fn app_of(dir: &Path) -> (Host, App) {
+    let host = boundary::load(&dir.join("plugins"));
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let app = App::new(Config {
+        platform: fake.clone(),
+        ui: Arc::new(EguiHost::new()),
+        extensions: host.extensions(),
+        config_dir: Some(fake.config_dir()),
+        start: Some(local(dir)),
+    });
+    (host, app)
+}
+
+/// The Tracker plugin that ships looks for its tools while it registers,
+/// and what it says of finding none is a text by then, not the name of one.
+#[cfg(unix)]
+#[test]
+fn the_plugin_that_ships_says_which_tools_it_lacks() {
+    const NAME: &str = "search::the_plugin_that_ships_says_which_tools_it_lacks";
+    if std::env::consts::OS != "linux" {
+        return;
+    }
+    let Some(dir) = std::env::var_os(TOOLS).map(PathBuf::from) else {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        install_library(&dir.path().join("plugins"), library("ext_search_tracker"));
+        let variables = [("PATH", dir.path()), (TOOLS, dir.path())];
+        assert!(!tests::alone_with(NAME, &variables));
+        return;
+    };
+    assert!(tests::alone(NAME));
+    let (_host, app) = app_of(&dir);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let why = loop {
+        if let Some(why) = ext::attention::of(ext_search_tracker::ID.0) {
+            break why;
+        }
+        assert!(Instant::now() < deadline, "the plugin says nothing");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(why, "Neither localsearch nor tracker3 was found");
+    assert_eq!(app.model().search_indexes, []);
+}
+
+/// Tracker and Baloo behind the interface, against stand-ins for their
+/// tools: they come up while Rick runs, the search box hears of it, and
+/// what they find is listed.
+#[cfg(unix)]
+#[test]
+fn the_plugins_that_ship_follow_their_service_and_find() {
+    const NAME: &str = "search::the_plugins_that_ship_follow_their_service_and_find";
+    if std::env::consts::OS != "linux" {
+        return;
+    }
+    let Some(dir) = std::env::var_os(TOOLS).map(PathBuf::from) else {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let at = dir.path().display();
+        for (tool, script) in [
+            (
+                "gdbus",
+                "[ -e ${0%/*}/running ] && echo '(true,)' || echo '(false,)'".to_owned(),
+            ),
+            (
+                "tracker3",
+                format!("[ $1 = --version ] || echo '  file://{at}/by-tracker.txt'"),
+            ),
+            (
+                "balooctl6",
+                "[ -e ${0%/*}/running ] && echo Baloo File Indexer is running || echo no"
+                    .to_owned(),
+            ),
+            ("baloosearch6", format!("echo {at}/by-baloo.txt")),
+        ] {
+            let path = dir.path().join(tool);
+            fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap_or_else(|e| panic!("{e}"));
+            let made = std::process::Command::new("chmod")
+                .arg("+x")
+                .arg(&path)
+                .status();
+            assert!(made.is_ok_and(|status| status.success()));
+        }
+        for name in ["by-tracker.txt", "by-baloo.txt"] {
+            fs::write(dir.path().join(name), name).unwrap_or_else(|e| panic!("{e}"));
+        }
+        for stem in ["ext_search_tracker", "ext_search_baloo"] {
+            install_library(&dir.path().join("plugins"), library(stem));
+        }
+        let variables = [("PATH", dir.path()), (TOOLS, dir.path())];
+        assert!(!tests::alone_with(NAME, &variables));
+        return;
+    };
+    assert!(tests::alone(NAME));
+    let (_host, mut app) = app_of(&dir);
+    let mut events = Vec::new();
+    settle(&mut app, &mut events);
+    assert_eq!(app.model().search_indexes, []);
+
+    // The next probe finds them, and says so.
+    fs::write(dir.join("running"), "").unwrap_or_else(|e| panic!("{e}"));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while app.model().search_indexes.len() < 2 {
+        assert!(
+            Instant::now() < deadline,
+            "{:?}",
+            app.model().search_indexes
+        );
+        std::thread::sleep(Duration::from_millis(20));
+        app.poll(&mut events);
+    }
+    app.handle(
+        Command::IndexSearch {
+            text: "by".to_owned(),
+            contents: false,
+        },
+        &mut events,
+    );
+    crate::plugins::wait_for(&mut app, &mut events, "the search", |app| {
+        app.model().index_search.done
+    });
+    let search = &app.model().index_search;
+    assert_eq!(search.errors, [] as [String; 0]);
+    let mut names: Vec<&str> = search.hits.iter().map(|hit| hit.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["by-baloo.txt", "by-tracker.txt"]);
 }

@@ -14,7 +14,7 @@
 use std::sync::Arc;
 
 use egui::{Color32, Rect, Sense, pos2, vec2};
-use ext::{Cell, CellStyle, Console, TermColor};
+use ext::{Cell, CellStyle, Console, TermColor, t};
 
 /// What the tab keeps between frames.
 #[derive(Default)]
@@ -224,7 +224,10 @@ pub fn show(
         state.focus_next = false;
     }
     let focused = response.has_focus();
+    crate::focus::keeps(ui.ctx(), response.id, crate::focus::Keys::All);
     if focused {
+        // The terminal's own cursor shows it.
+        crate::focus::shown(&response);
         ui.memory_mut(|m| {
             m.set_focus_lock_filter(
                 id,
@@ -418,13 +421,13 @@ pub fn show(
         painter.text(
             available.right_top() + vec2(-8.0, 4.0),
             egui::Align2::RIGHT_TOP,
-            format!("{} lines back", state.scroll_back),
+            t!("console-lines-back", count = state.scroll_back),
             egui::TextStyle::Small.resolve(ui.style()),
             visuals.weak_text_color(),
         );
     }
     if let Some(code) = console.exit_status() {
-        let text = format!("[the shell exited with code {code}]");
+        let text = format!("[{}]", t!("console-shell-exited", code = code));
         painter.text(
             available.left_bottom() + vec2(8.0, -8.0),
             egui::Align2::LEFT_BOTTOM,

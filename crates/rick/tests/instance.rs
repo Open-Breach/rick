@@ -1039,3 +1039,57 @@ mod routed {
         }
     }
 }
+
+/// Double-clicked in Explorer, `rick.exe` opens no console beside its
+/// window: its PE header names the subsystem of a program with a window,
+/// 2, and not the console's, 3. What it prints is caught all the same, as
+/// the tests above read it. The binary of another platform has no such
+/// header.
+#[test]
+fn rick_exe_is_a_program_with_a_window() {
+    let bytes = std::fs::read(rick()).unwrap_or_else(|e| panic!("{e}"));
+    if !bytes.starts_with(b"MZ") {
+        return;
+    }
+    let at = u32::from_le_bytes([bytes[0x3c], bytes[0x3d], bytes[0x3e], bytes[0x3f]]);
+    // The signature and the file header are 24 bytes; the subsystem is 68
+    // bytes into the optional header.
+    let at = usize::try_from(at).unwrap_or_else(|e| panic!("{e}")) + 24 + 68;
+    assert_eq!(u16::from_le_bytes([bytes[at], bytes[at + 1]]), 2);
+}
+
+/// The application is made on a thread beside the window
+/// (specs/plugin-boundary.md §9). Where no window comes up the launch says
+/// so and ends, with the endpoint free again, and does not end in the
+/// middle of that thread's work.
+#[test]
+fn a_launch_that_gets_no_window_says_so_and_frees_the_endpoint() {
+    if std::env::consts::OS != "linux" {
+        println!("skipped: the window needs no display server to be named here");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let config = dir.path().join("config");
+    std::fs::create_dir_all(&config).unwrap_or_else(|e| panic!("{e}"));
+    let endpoint = platform::Native::new().instance_endpoint(&config);
+    for args in [&[][..], &["--activate"], &["."]] {
+        let out = Command::new(rick())
+            .arg("--config-dir")
+            .arg(&config)
+            .args(args)
+            .current_dir(dir.path())
+            .env("RUST_LOG", "warn")
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("WAYLAND_SOCKET")
+            .output()
+            .unwrap_or_else(|e| panic!("{e}"));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("rick: the window could not be opened"),
+            "{args:?}: {stderr}"
+        );
+        assert!(!endpoint.path().exists(), "{args:?}: {stderr}");
+    }
+}

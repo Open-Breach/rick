@@ -3,7 +3,7 @@
 //!
 //! `bundle [--release] [--features <spec>]` builds the whole workspace and
 //! lays out `target/<profile>/bundle/` (QUESTIONS.md 84): the `rick`
-//! binary, the kernel dylibs and the `libstd` they need beside it, pdfium
+//! binary and its helpers, pdfium
 //! when the PDF previewer's `library` setting (`preview-pdf.toml` in the
 //! config directory) names it, `licenses/` with the licence texts of the
 //! two that come with them (`licenses/pdfium/`, the texts a pdfium build
@@ -14,8 +14,9 @@
 //! names the toolset's redistributable folder (Windows: every module of
 //! the bundle imports them, and a machine without the Visual C++
 //! Redistributable has none),
-//! `plugins/<id>/plugin.toml` with the library for every plugin crate (an
-//! `ext-*` member built as a `cdylib`) whose manifest names this platform,
+//! `plugins/<id>/plugin.toml` with the plugin's translation files in
+//! `locales/` and the library for every plugin crate (an `ext-*` member
+//! built as a `cdylib`) whose manifest names this platform,
 //! the GStreamer runtime into the media plugin's folder
 //! `plugins/preview-media/` when `RICK_GSTREAMER_DIR` names it (macOS and
 //! Windows; Linux uses the system's; see [`gstreamer`]),
@@ -49,25 +50,28 @@
 //! `docs/screenshots/`, and the same test then checks the page. The
 //! pictures need a wgpu adapter; a software one will do.
 //!
+//! `boundary [--release] [--features <spec>]` builds the plugins
+//! (specs/plugin-boundary.md) and those of the tests into
+//! `target/boundary/` and prints their libraries; see [`xtask::boundary`].
+//! The bundle takes the plugins from there.
+//!
 //! The bundle task builds with `--workspace --exclude xtask --lib --bins
 //! --examples` (every library, binary and example of every member but this
-//! one: the one build flavour the tests use too, QUESTIONS.md 81) and runs the workspace's own
+//! one) and runs the workspace's own
 //! `rick-plugin-manifest` to write the manifests, so that it depends on no
-//! kernel crate itself: a build of a smaller package set would rewrite the
-//! shared libraries for another feature set.
+//! kernel crate itself.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use xtask::{Result, package};
+use xtask::{Result, boundary, package};
 
 /// The list of what is Rick's in the folder it runs from, the installer's
 /// own file: the bundle is held against it.
 #[path = "../../ext-installer/src/own_files.rs"]
 mod own_files;
 
-const KERNEL_DYLIBS: [&str; 3] = ["types", "runtime", "ext"];
 const PDFIUM_FILES: [&str; 3] = ["libpdfium.so", "libpdfium.dylib", "pdfium.dll"];
 /// The 7-Zip library's names, and the plugin it travels beside.
 const SEVENZIP_FILES: [&str; 2] = ["7z.so", "7z.dll"];
@@ -97,10 +101,12 @@ fn main() -> ExitCode {
     let outcome = match args.first().map(String::as_str) {
         Some("bundle") => bundle(&args[1..]),
         Some("package") => packages(&args[1..]),
+        Some("boundary") => behind_the_boundary(&args[1..]),
         Some("readme") if args.len() == 1 => readme(),
         _ => Err(
             "usage: cargo xtask bundle [--release] [--features <spec>]\n       \
-             cargo xtask package [--release]\n       cargo xtask readme"
+             cargo xtask package [--release] [--published <index>]\n       \
+             cargo xtask boundary [--release] [--features <spec>]\n       cargo xtask readme"
                 .into(),
         ),
     };
@@ -114,9 +120,23 @@ fn main() -> ExitCode {
     }
 }
 
-fn bundle(args: &[String]) -> Result<()> {
+/// Builds the plugins and those of the tests and prints their libraries.
+fn behind_the_boundary(args: &[String]) -> Result<()> {
+    let (release, features) = build_options(args)?;
+    let crates: Vec<&str> = boundary::PLUGINS
+        .into_iter()
+        .chain(boundary::FIXTURES)
+        .collect();
+    for library in boundary::build(Path::new("."), &crates, features.as_deref(), release)? {
+        println!("{}", library.display());
+    }
+    Ok(())
+}
+
+/// Whether `args` ask for a release build, and the features they turn on.
+fn build_options(args: &[String]) -> Result<(bool, Option<String>)> {
     let mut release = false;
-    let mut features: Option<String> = None;
+    let mut features = None;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -131,13 +151,17 @@ fn bundle(args: &[String]) -> Result<()> {
             other => return Err(format!("unknown argument {other}").into()),
         }
     }
+    Ok((release, features))
+}
+
+fn bundle(args: &[String]) -> Result<()> {
+    let (release, features) = build_options(args)?;
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
 
-    // One build of every library, binary and example in the workspace,
-    // with the dev-dependency features the tests build with: the one
-    // flavour every other command of this repository builds. A target
-    // selection builds only what it names, so the libraries and binaries
-    // are named with the examples. xtask itself stays out: `cargo run -p
+    // One build of every library, binary and example in the workspace: the
+    // binaries the bundle takes and the examples the release workflow runs
+    // on it. A target selection builds only what it names, so the libraries
+    // and binaries are named with the examples. xtask itself stays out: `cargo run -p
     // xtask` built it with its own feature set, and a rebuild would
     // replace the running binary, which Windows refuses.
     let mut build = Command::new(&cargo);
@@ -173,32 +197,18 @@ fn bundle(args: &[String]) -> Result<()> {
     // The privileged helper lives beside the binary, where Rick looks for
     // it (`platform::perms::helper_path`).
     copy(&profile_dir.join(exe("rick-perms")), &out)?;
-    for name in KERNEL_DYLIBS {
-        copy(&profile_dir.join(dylib(name)), &out)?;
-    }
-    let std_libs = libstd(&cargo)?;
-    for lib in &std_libs {
-        copy(lib, &out)?;
-    }
     std_notices(&rustc_print(&cargo, "sysroot")?, &out)?;
     pdfium(&out)?;
     if let Some(dir) = std::env::var_os("RICK_VCRUNTIME_DIR") {
         vcruntime(Path::new(&dir), &out)?;
     }
 
-    // The helper links the kernel dylibs and libstd dynamically, like every
-    // artifact of the build, and xtask runs under the library path cargo
-    // set for xtask's own profile (debug, whatever `--release` the bundle
-    // got), so a release bundle's helper looked for libext.so in
-    // target/debug and the Linux release builds stopped there (release.yml
-    // run 42546356745). Its search path is the bundle's profile directory,
-    // cargo's deps directory beside it and the toolchain's library
-    // directory, ahead of what the variable held.
     let helper = profile_dir.join(exe("rick-plugin-manifest"));
-    for crate_name in &meta.plugin_crates {
-        let library = profile_dir.join(dylib(&crate_name.replace('-', "_")));
+    for (crate_name, library) in plugin_libraries(&meta, features.as_deref(), release)? {
         let mut command = Command::new(&helper);
-        with_library_path(&mut command, &profile_dir, &std_libs)?;
+        if let Some(runtime) = std::env::var_os("RICK_GSTREAMER_DIR") {
+            with_gstreamer(&mut command, Path::new(&runtime))?;
+        }
         let output = command.arg(&library).arg(&plugins_dir).output()?;
         if output.status.code() == Some(NOT_FOR_THIS_PLATFORM) {
             println!(
@@ -240,6 +250,24 @@ fn bundle(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// The library of each plugin, from the build of [`boundary`].
+fn plugin_libraries(
+    meta: &Metadata,
+    features: Option<&str>,
+    release: bool,
+) -> Result<Vec<(&'static str, PathBuf)>> {
+    if meta.plugin_crates != boundary::PLUGINS {
+        return Err(format!(
+            "the plugins of the workspace are not those of `PLUGINS` in \
+             crates/xtask/src/boundary.rs: {}",
+            meta.plugin_crates.join(", ")
+        )
+        .into());
+    }
+    let libraries = boundary::build(&meta.workspace_root, &boundary::PLUGINS, features, release)?;
+    Ok(boundary::PLUGINS.into_iter().zip(libraries).collect())
+}
+
 /// On Linux, every entry at the top of the bundle is one the installer's
 /// list names (`crates/ext-installer/src/own_files.rs`): *Install to the
 /// standard location* copies only those, so a file a later version adds
@@ -269,15 +297,22 @@ fn own_files_only(out: &Path) -> Result<()> {
     .into())
 }
 
-/// `cargo xtask package [--release]`: the packages of the separate plugins
-/// of the bundle in `target/<profile>/bundle/`, and their manifest, into
-/// `target/<profile>/packages/`, which is emptied first.
+/// `cargo xtask package [--release] [--published <index>]`: the packages of
+/// the separate plugins of the bundle in `target/<profile>/bundle/`, and
+/// their manifest, into `target/<profile>/packages/`, which is emptied first.
+/// `index` is the registry's `index.json`; a plugin it has in the version of
+/// the bundle gets no package.
 fn packages(args: &[String]) -> Result<()> {
-    let release = match args {
-        [] => false,
-        [flag] if flag == "--release" => true,
-        _ => return Err("usage: cargo xtask package [--release]".into()),
-    };
+    let mut release = false;
+    let mut index = None;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--release" => release = true,
+            "--published" => index = Some(rest.next().ok_or("--published names a file")?),
+            _ => return Err("usage: cargo xtask package [--release] [--published <index>]".into()),
+        }
+    }
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let meta = metadata(&cargo)?;
     let profile_dir = meta
@@ -300,6 +335,14 @@ fn packages(args: &[String]) -> Result<()> {
     // the platform is this build's own.
     let os = std::env::consts::OS;
     let platform = package::platform_name(os, std::env::consts::ARCH);
+    let published = match index {
+        Some(file) => {
+            let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+            package::Published::read(&text, &platform, env!("CARGO_PKG_VERSION"))
+                .map_err(|e| format!("{file}: {e}"))?
+        }
+        None => package::Published::default(),
+    };
     let made = package::write(
         &plugins_dir,
         &out,
@@ -307,6 +350,7 @@ fn packages(args: &[String]) -> Result<()> {
         os,
         env!("CARGO_PKG_VERSION"),
         &meta.separate,
+        &published,
     )?;
     for package in &made {
         println!(
@@ -474,7 +518,7 @@ fn pdfium_licenses(library_dir: &Path, out: &Path) -> Result<()> {
 }
 
 /// Copies the notices of the standard library into the bundle's
-/// `licenses/rust/`. The bundle ships that library as `libstd`, and the
+/// `licenses/rust/`. It is part of the binary and of every plugin, and the
 /// toolchain that built it carries its notices below `sysroot` as
 /// [`STD_NOTICES`]: the library's own licence and those of the crates it
 /// is built from, written by the Rust project for that very release. A
@@ -483,7 +527,7 @@ fn std_notices(sysroot: &Path, out: &Path) -> Result<()> {
     let notices = sysroot.join(STD_NOTICES);
     if !notices.is_file() {
         println!(
-            "libstd: no {} in the toolchain; its notices are not bundled",
+            "standard library: no {} in the toolchain; its notices are not bundled",
             notices.display()
         );
         return Ok(());
@@ -613,8 +657,7 @@ fn gstreamer(dir: &Path, plugin_dir: &Path, os: &str) -> Result<()> {
 /// Copies the Visual C++ runtime's libraries from `dir` — the toolset's
 /// redistributable folder, `VC\Redist\MSVC\<version>\x64\Microsoft.VC143.CRT`
 /// of the Visual Studio that built Rick — beside the binary, where Windows
-/// looks first for every library the process loads. `rick.exe`, the kernel
-/// libraries, every plugin and the GStreamer runtime import them, and a
+/// looks first for every library the process loads. `rick.exe`, every plugin and the GStreamer runtime import them, and a
 /// machine without the Visual C++ Redistributable has none: the 0.3.0
 /// archive stopped there with "VCRUNTIME140.dll was not found".
 fn vcruntime(dir: &Path, out: &Path) -> Result<()> {
@@ -751,59 +794,19 @@ fn rustc_print(cargo: &std::ffi::OsStr, what: &str) -> Result<PathBuf> {
     ))
 }
 
-/// The `libstd` the build links dynamically, from the toolchain cargo
-/// belongs to.
-fn libstd(cargo: &std::ffi::OsStr) -> Result<Vec<PathBuf>> {
-    let libdir = rustc_print(cargo, "target-libdir")?;
-    let prefix = format!("{}std-", std::env::consts::DLL_PREFIX);
-    let mut found: Vec<PathBuf> = std::fs::read_dir(&libdir)?
-        .filter_map(std::result::Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-                n.starts_with(&prefix) && n.ends_with(std::env::consts::DLL_SUFFIX)
-            })
-        })
-        .collect();
-    found.sort();
-    if found.is_empty() {
-        return Err(format!(
-            "no {prefix}*{} in {}",
-            std::env::consts::DLL_SUFFIX,
-            libdir.display()
-        )
-        .into());
-    }
-    Ok(found)
-}
-
-/// Gives `command`, a program of `profile_dir` built with
-/// `-C prefer-dynamic`, the dynamic library search path it needs: the
-/// profile directory (the uplifted kernel dylibs), cargo's `deps` beside it,
-/// the directories of `libstd` and, when `RICK_GSTREAMER_DIR` names a
-/// GStreamer runtime, its `lib` and `bin` (the media plugin built with its
-/// `gstreamer` feature names the libraries through `@rpath` on macOS, which
-/// only the `rick` binary's run path resolves), ahead of what the variable
-/// holds. Every platform's variable is set; the loader reads the one it
-/// knows.
-fn with_library_path(command: &mut Command, profile_dir: &Path, libstd: &[PathBuf]) -> Result<()> {
-    let mut dirs: Vec<PathBuf> = vec![profile_dir.to_path_buf(), profile_dir.join("deps")];
-    for lib in libstd {
-        if let Some(dir) = lib.parent()
-            && !dirs.iter().any(|known| known == dir)
-        {
-            dirs.push(dir.to_path_buf());
-        }
-    }
-    if let Some(gstreamer) = std::env::var_os("RICK_GSTREAMER_DIR") {
-        for sub in ["lib", "bin"] {
-            let dir = Path::new(&gstreamer).join(sub);
-            if dir.is_dir() {
-                dirs.push(dir);
-            }
-        }
-    }
-    for var in ["LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "PATH"] {
+/// Has `command` find the GStreamer runtime in the folder `runtime`, its
+/// `lib` and `bin`, ahead of what the loader's variable holds: the media
+/// plugin built with its `gstreamer` feature links it, and on macOS its own
+/// run path leads into its folder of the bundle, where the runtime comes
+/// later. Every platform's variable is set; the loader reads the one it knows.
+///
+/// On macOS that is the fallback path, as cargo sets it. The loader looks in
+/// `DYLD_LIBRARY_PATH` first, for the file name alone and even for a library
+/// opened by its full path, and would take one of the same name from there.
+fn with_gstreamer(command: &mut Command, runtime: &Path) -> Result<()> {
+    let dirs = ["lib", "bin"].map(|sub| runtime.join(sub));
+    let dirs: Vec<PathBuf> = dirs.into_iter().filter(|dir| dir.is_dir()).collect();
+    for var in ["LD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH", "PATH"] {
         let mut paths = dirs.clone();
         if let Some(existing) = std::env::var_os(var) {
             paths.extend(std::env::split_paths(&existing));
@@ -833,14 +836,6 @@ fn copy(from: &Path, to_dir: &Path) -> Result<()> {
 
 fn exe(name: &str) -> String {
     format!("{name}{}", std::env::consts::EXE_SUFFIX)
-}
-
-fn dylib(name: &str) -> String {
-    format!(
-        "{}{name}{}",
-        std::env::consts::DLL_PREFIX,
-        std::env::consts::DLL_SUFFIX
-    )
 }
 
 #[cfg(test)]
@@ -873,8 +868,28 @@ mod tests {
         }
     }
 
+    /// On macOS a folder in `DYLD_LIBRARY_PATH` wins over the full path a
+    /// library is opened by, so the manifest helper read another library
+    /// than the one it was given.
+    #[test]
+    fn the_search_path_does_not_win_over_a_library_s_full_path() {
+        let runtime = Scratch::new("gst-path");
+        put(&runtime.0, "lib/a");
+        let mut command = Command::new("helper");
+        with_gstreamer(&mut command, &runtime.0).unwrap_or_else(|e| panic!("{e}"));
+        let value = |name: &str| {
+            let mut set = command.get_envs().filter(|(key, _)| *key == name);
+            set.next().and_then(|(_, value)| value)
+        };
+        assert_eq!(value("DYLD_LIBRARY_PATH"), None);
+        for name in ["LD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH", "PATH"] {
+            let first = value(name).and_then(|dirs| std::env::split_paths(dirs).next());
+            assert_eq!(first, Some(runtime.0.join("lib")), "{name}");
+        }
+    }
+
     /// The marks of the workspace's own crates (specs/plugin-distribution.md
-    /// §4): nine separate plugins everywhere, and the media previewer with
+    /// §4): fifteen separate plugins everywhere, and the media previewer with
     /// them on macOS and Windows, where the GStreamer runtime travels with
     /// it.
     #[test]
@@ -891,6 +906,12 @@ mod tests {
             "ext_vfs_gcs",
             "ext_preview_office",
             "ext_preview_3d",
+            "ext_preview_psd",
+            "ext_preview_data",
+            "ext_preview_raw",
+            "ext_preview_heic",
+            "ext_preview_mail",
+            "ext_preview_notebook",
         ]
         .into_iter()
         .map(str::to_owned)
@@ -1029,7 +1050,7 @@ mod tests {
     }
 
     /// The toolchain this workspace pins has the notices where the task
-    /// looks for them: a release would otherwise ship `libstd` without.
+    /// looks for them: a release would otherwise ship without them.
     #[test]
     fn the_pinned_toolchain_carries_the_standard_library_s_notices() {
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());

@@ -103,11 +103,14 @@ pub fn find_program(name: &str) -> Option<PathBuf> {
         .find(|candidate| candidate.is_absolute() && candidate.is_file())
 }
 
+/// The error of a machine without the `zfs` command.
+fn not_installed() -> Error {
+    Error::Unsupported(ext::i18n::label(ext::t!("zfs-not-installed")))
+}
+
 impl Zfs for SystemZfs {
     fn run(&self, args: &[String]) -> Result<Output, Error> {
-        let program = self
-            .program()
-            .ok_or(Error::Unsupported("the zfs command is not installed"))?;
+        let program = self.program().ok_or_else(not_installed)?;
         // `LC_ALL=C`: the error texts `classify` reads are the English
         // ones.
         let output = Command::new(program)
@@ -199,7 +202,7 @@ impl Zfs for ScriptedZfs {
     fn run(&self, args: &[String]) -> Result<Output, Error> {
         lock(&self.calls).push(args.to_vec());
         if self.missing {
-            return Err(Error::Unsupported("the zfs command is not installed"));
+            return Err(not_installed());
         }
         let reply = {
             let mut once = lock(&self.once);
@@ -270,16 +273,13 @@ pub fn classify(output: Output) -> Result<String, ZfsError> {
     if output.success() {
         return Ok(output.stdout);
     }
-    let message = match output.stderr.trim() {
-        "" => format!(
-            "zfs exited with {}",
-            output
-                .code
-                .map_or_else(|| "a signal".to_owned(), |c| format!("code {c}"))
-        ),
-        text => text.to_owned(),
+    let said = output.stderr.trim();
+    let message = match (said, output.code) {
+        ("", Some(code)) => ext::t!("zfs-exited", code = code),
+        ("", None) => ext::t!("zfs-stopped"),
+        _ => said.to_owned(),
     };
-    let lower = message.to_ascii_lowercase();
+    let lower = said.to_ascii_lowercase();
     Err(
         if lower.contains("permission denied") || lower.contains("insufficient privileges") {
             ZfsError::PermissionDenied(message)
@@ -380,6 +380,7 @@ mod tests {
             assert_eq!(got, class, "{stderr}");
         }
         assert_eq!(classify(Output::ok("out")), Ok("out".to_owned()));
+        ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
         let silent = classify(Output::failed(2, "")).err();
         assert_eq!(
             silent.as_ref().map(ZfsError::message),

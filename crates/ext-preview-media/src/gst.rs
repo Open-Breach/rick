@@ -20,10 +20,11 @@
 use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use ext::Transport;
+use ext::i18n::number;
+use ext::{Text, Transport, t};
 use gstreamer as gst;
 use gstreamer::prelude::*;
 use gstreamer_app as gst_app;
@@ -37,12 +38,20 @@ use crate::waveform::Waveform;
 
 /// How long a pipeline may take to preroll before the preview gives up.
 pub const PREROLL_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a pipeline that has failed may take to say why.
+const REASON_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// How long the Discoverer may take per file.
 pub const DISCOVER_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long decoding the audio for the waveform may take.
 pub const WAVEFORM_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The name of a video stream's row in Stream details.
+pub const VIDEO: Text = Text("preview-media-video");
+
+/// The name of an audio stream's row in Stream details.
+pub const AUDIO: Text = Text("preview-media-audio");
 
 /// The mono sample rate the waveform is computed at.
 const WAVEFORM_RATE: u32 = 11_025;
@@ -106,17 +115,16 @@ pub enum GstError {
 
 impl std::fmt::Display for GstError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::MissingPlugin(what) => write!(
-                f,
-                "GStreamer is missing a plug-in for this file: {what}. Install the GStreamer \
-                 package that provides it (on Linux gstreamer1.0-plugins-good, -bad, -ugly or \
-                 gstreamer1.0-libav)."
-            ),
-            Self::Pipeline(message) => write!(f, "GStreamer could not play this file: {message}"),
-            Self::Timeout => write!(f, "GStreamer did not answer in time"),
-            Self::Cancelled => write!(f, "cancelled"),
-        }
+        f.write_str(&match self {
+            Self::MissingPlugin(what) => {
+                t!("preview-media-missing-plug-in", what = what.as_str())
+            }
+            Self::Pipeline(message) => {
+                t!("preview-media-not-played", reason = message.as_str())
+            }
+            Self::Timeout => t!("preview-media-timed-out"),
+            Self::Cancelled => t!("preview-media-cancelled"),
+        })
     }
 }
 
@@ -160,7 +168,7 @@ pub struct VideoFrame {
     /// Height in pixels.
     pub height: u32,
     /// Tightly packed RGBA.
-    pub data: Arc<[u8]>,
+    pub data: ext::Buffer,
 }
 
 /// Copies a sample's pixels into a tightly packed frame.
@@ -246,15 +254,22 @@ struct Shared {
     looping: AtomicBool,
 }
 
+/// Where playback stands, which the thread that draws and the one that
+/// controls both change.
+#[derive(Debug)]
+struct Course {
+    speed: f64,
+    ended: bool,
+    error: Option<GstError>,
+}
+
 /// A `playbin` with an RGBA video sink: the transport of a media
-/// document.
+/// document, which uses it to draw while the pane controls it.
 pub struct Player {
     pipeline: gst::Element,
     shared: Arc<Shared>,
     duration: Option<Duration>,
-    speed: f64,
-    ended: bool,
-    error: Option<GstError>,
+    course: Mutex<Course>,
     /// Audio goes to a `fakesink` because no audio device could be opened.
     muted: bool,
     video: bool,
@@ -264,7 +279,7 @@ impl std::fmt::Debug for Player {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Player")
             .field("duration", &self.duration)
-            .field("speed", &self.speed)
+            .field("course", &self.course)
             .field("video", &self.video)
             .field("muted", &self.muted)
             .finish_non_exhaustive()
@@ -357,9 +372,11 @@ impl Player {
             pipeline,
             shared,
             duration: None,
-            speed: 1.0,
-            ended: false,
-            error: None,
+            course: Mutex::new(Course {
+                speed: 1.0,
+                ended: false,
+                error: None,
+            }),
             muted,
             video,
         };
@@ -391,9 +408,9 @@ impl Player {
                     break;
                 }
                 Err(_) => {
-                    let error = self.poll_bus_for_error().unwrap_or_else(|| {
-                        GstError::Pipeline("the pipeline failed to preroll".to_owned())
-                    });
+                    let error = self
+                        .wait_for_error()
+                        .unwrap_or_else(|| GstError::Pipeline(t!("preview-media-not-prepared")));
                     let _ = self.pipeline.set_state(gst::State::Null);
                     return Err(error);
                 }
@@ -411,12 +428,15 @@ impl Player {
         Ok(())
     }
 
-    /// Takes the messages waiting on the bus: an error ends playback, an
-    /// end of stream loops or stops.
-    fn poll_bus(&mut self) {
+    /// Where playback stands, after the messages waiting on the bus: an
+    /// error ends playback, an end of stream loops or stops.
+    fn course(&self) -> MutexGuard<'_, Course> {
+        let lock = || self.course.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut course = lock();
         let Some(bus) = self.pipeline.bus() else {
-            return;
+            return course;
         };
+        let mut broke = false;
         while let Some(message) = bus.pop() {
             match message.view() {
                 gst::MessageView::Eos(_) => {
@@ -426,19 +446,33 @@ impl Player {
                             gst::ClockTime::ZERO,
                         );
                     } else {
-                        self.ended = true;
+                        course.ended = true;
                         let _ = self.pipeline.set_state(gst::State::Paused);
                     }
                 }
                 _ => {
                     if let Some(error) = bus_error(&message) {
                         tracing::warn!(%error, "playback stopped");
-                        self.error = Some(error);
-                        let _ = self.pipeline.set_state(gst::State::Null);
+                        course.error = Some(error);
+                        broke = true;
                     }
                 }
             }
         }
+        if broke {
+            // This waits for a read that hangs, and nobody who asks whether
+            // it plays has to wait with it.
+            drop(course);
+            let _ = self.pipeline.set_state(gst::State::Null);
+            return lock();
+        }
+        course
+    }
+
+    /// Ends playback for good, whoever still holds the player.
+    pub fn close(&self) {
+        self.course().error = Some(GstError::Cancelled);
+        let _ = self.pipeline.set_state(gst::State::Null);
     }
 
     /// Takes only error messages, for the preroll.
@@ -454,10 +488,26 @@ impl Player {
         None
     }
 
+    /// The error of a pipeline that has failed. The failure can be seen a
+    /// moment before the message that says why is on the bus.
+    fn wait_for_error(&self) -> Option<GstError> {
+        let bus = self.pipeline.bus()?;
+        let deadline = Instant::now() + REASON_TIMEOUT;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let message = bus.timed_pop_filtered(
+                gst::ClockTime::try_from(left).ok()?,
+                &[gst::MessageType::Error, gst::MessageType::Element],
+            )?;
+            if let Some(error) = bus_error(&message) {
+                return Some(error);
+            }
+        }
+    }
+
     /// The latest video frame, if the stream has video and one arrived.
     #[must_use]
-    pub fn frame(&mut self) -> Option<VideoFrame> {
-        self.poll_bus();
+    pub fn frame(&self) -> Option<VideoFrame> {
         self.shared
             .latest
             .lock()
@@ -465,10 +515,11 @@ impl Player {
             .clone()
     }
 
-    /// Why playback stopped, if it did.
+    /// Why playback stopped, if it did. This also notices that a stream has
+    /// ended, so it is asked before each picture, with sound alone too.
     #[must_use]
-    pub fn error(&self) -> Option<&GstError> {
-        self.error.as_ref()
+    pub fn error(&self) -> Option<GstError> {
+        self.course().error.clone()
     }
 
     /// Whether the audio goes nowhere because no device could be opened.
@@ -480,10 +531,13 @@ impl Player {
     /// Whether playback reached the end and stopped there.
     #[must_use]
     pub fn ended(&self) -> bool {
-        self.ended
+        self.course
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .ended
     }
 
-    fn seek_to(&mut self, position: Duration, rate: f64) {
+    fn seek_to(&self, course: &mut Course, position: Duration, rate: f64) {
         let Ok(position) = gst::ClockTime::try_from(position) else {
             return;
         };
@@ -499,8 +553,8 @@ impl Player {
             )
             .is_ok()
         {
-            self.speed = rate;
-            self.ended = false;
+            course.speed = rate;
+            course.ended = false;
         }
     }
 }
@@ -512,29 +566,31 @@ impl Drop for Player {
 }
 
 impl Transport for Player {
-    fn play(&mut self) {
-        self.poll_bus();
-        if self.error.is_some() {
+    fn play(&self) {
+        let mut course = self.course();
+        if course.error.is_some() {
             return;
         }
-        if self.ended {
-            self.seek_to(Duration::ZERO, self.speed);
+        if course.ended {
+            let speed = course.speed;
+            self.seek_to(&mut course, Duration::ZERO, speed);
         }
         let _ = self.pipeline.set_state(gst::State::Playing);
     }
 
-    fn pause(&mut self) {
-        self.poll_bus();
-        if self.error.is_none() {
+    fn pause(&self) {
+        let course = self.course();
+        if course.error.is_none() {
             let _ = self.pipeline.set_state(gst::State::Paused);
         }
     }
 
-    fn seek(&mut self, to: Duration) {
-        self.poll_bus();
-        if self.error.is_none() {
+    fn seek(&self, to: Duration) {
+        let mut course = self.course();
+        if course.error.is_none() {
             let to = self.duration.map_or(to, |d| to.min(d));
-            self.seek_to(to, self.speed);
+            let speed = course.speed;
+            self.seek_to(&mut course, to, speed);
         }
     }
 
@@ -550,8 +606,9 @@ impl Transport for Player {
 
     fn playing(&self) -> bool {
         let (_, current, pending) = self.pipeline.state(gst::ClockTime::ZERO);
-        !self.ended
-            && self.error.is_none()
+        let course = self.course.lock().unwrap_or_else(PoisonError::into_inner);
+        !course.ended
+            && course.error.is_none()
             && (current == gst::State::Playing || pending == gst::State::Playing)
     }
 
@@ -562,7 +619,7 @@ impl Transport for Player {
         volume.clamp(0.0, 1.0)
     }
 
-    fn set_volume(&mut self, volume: f32) {
+    fn set_volume(&self, volume: f32) {
         self.pipeline
             .set_property("volume", f64::from(volume.clamp(0.0, 1.0)));
     }
@@ -570,19 +627,23 @@ impl Transport for Player {
     fn speed(&self) -> f32 {
         // A rate is a small number; the narrowing is exact enough.
         #[allow(clippy::cast_possible_truncation)]
-        let speed = self.speed as f32;
+        let speed = self
+            .course
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .speed as f32;
         speed
     }
 
-    fn set_speed(&mut self, speed: f32) {
+    fn set_speed(&self, speed: f32) {
         let rate = f64::from(speed.clamp(0.25, 4.0));
         let at = self.position();
-        self.seek_to(at, rate);
+        self.seek_to(&mut self.course(), at, rate);
     }
 
-    fn step(&mut self) {
-        self.poll_bus();
-        if self.error.is_some() || !self.video {
+    fn step(&self) {
+        let course = self.course();
+        if course.error.is_some() || !self.video {
             return;
         }
         let _ = self.pipeline.set_state(gst::State::Paused);
@@ -598,7 +659,7 @@ impl Transport for Player {
         self.shared.looping.load(Ordering::Relaxed)
     }
 
-    fn set_looping(&mut self, on: bool) {
+    fn set_looping(&self, on: bool) {
         self.shared.looping.store(on, Ordering::Relaxed);
     }
 }
@@ -614,11 +675,11 @@ pub struct Discovered {
     pub dimensions: Option<(u32, u32)>,
     /// Frames per second.
     pub frame_rate: Option<f64>,
-    /// The container's and streams' descriptions: `("Container", "MP4")`,
-    /// `("Video", "H.264 320×240 30 fps")`, `("Audio", "MPEG-1 Layer 3 …")`.
-    pub streams: Vec<(String, String)>,
+    /// The container's and streams' descriptions: *Container* `MP4`,
+    /// [`VIDEO`] `H.264 320×240 30 fps`, [`AUDIO`] `MPEG-1 Layer 3 …`.
+    pub streams: Vec<(Text, String)>,
     /// Tags as key and value rows.
-    pub tags: Vec<(String, String)>,
+    pub tags: Vec<(Text, String)>,
     /// Embedded cover art.
     pub cover: Option<Vec<u8>>,
     /// Plug-ins GStreamer says are missing to play the file.
@@ -643,22 +704,22 @@ fn tag_text(value: &gst::glib::SendValue) -> Option<String> {
 }
 
 /// The display name of a tag.
-fn tag_label(name: &str) -> Option<&'static str> {
+fn tag_label(name: &str) -> Option<Text> {
     Some(match name {
-        "title" => "Title",
-        "artist" => "Artist",
-        "album" => "Album",
-        "album-artist" => "Album artist",
-        "date" | "datetime" => "Date",
-        "genre" => "Genre",
-        "track-number" => "Track",
-        "track-count" => "Tracks",
-        "comment" => "Comment",
-        "composer" => "Composer",
-        "copyright" => "Copyright",
-        "encoder" => "Encoder",
-        "description" => "Description",
-        "language-code" => "Language",
+        "title" => Text("preview-media-tag-title"),
+        "artist" => Text("preview-media-tag-artist"),
+        "album" => Text("preview-media-tag-album"),
+        "album-artist" => Text("preview-media-tag-album-artist"),
+        "date" | "datetime" => Text("preview-media-tag-date"),
+        "genre" => Text("preview-media-tag-genre"),
+        "track-number" => Text("preview-media-tag-track"),
+        "track-count" => Text("preview-media-tag-tracks"),
+        "comment" => Text("preview-media-tag-comment"),
+        "composer" => Text("preview-media-tag-composer"),
+        "copyright" => Text("preview-media-tag-copyright"),
+        "encoder" => Text("preview-media-tag-encoder"),
+        "description" => Text("preview-media-tag-description"),
+        "language-code" => Text("preview-media-tag-language"),
         _ => return None,
     })
 }
@@ -673,7 +734,8 @@ fn describe_streams(info: &gst_pbutils::DiscovererInfo, out: &mut Discovered) {
             && !caps.to_string().starts_with("video/x-raw")
             && !caps.to_string().starts_with("audio/x-raw")
         {
-            out.streams.push(("Container".to_owned(), description));
+            out.streams
+                .push((Text("preview-media-container"), description));
         }
     }
     for video in info.video_streams() {
@@ -705,16 +767,15 @@ fn describe_streams(info: &gst_pbutils::DiscovererInfo, out: &mut Discovered) {
         let mut text = format!("{codec} {}×{}", video.width(), video.height());
         if fps_value > 0.0 {
             let precision = if fps_value.fract() == 0.0 { 0 } else { 2 };
-            let _ = write!(text, " {fps_value:.precision$} fps");
+            let _ = write!(text, " {} fps", number(fps_value, precision));
         }
         if video.bitrate() > 0 {
             let _ = write!(text, " {} kb/s", video.bitrate() / 1000);
         }
         if video.is_interlaced() {
-            text.push_str(" interlaced");
+            let _ = write!(text, " {}", t!("preview-media-interlaced"));
         }
-        out.streams
-            .push(("Video".to_owned(), text.trim().to_owned()));
+        out.streams.push((VIDEO, text.trim().to_owned()));
     }
     for audio in info.audio_streams() {
         let codec = audio
@@ -724,9 +785,9 @@ fn describe_streams(info: &gst_pbutils::DiscovererInfo, out: &mut Discovered) {
             "{codec} {} Hz {}",
             audio.sample_rate(),
             match audio.channels() {
-                1 => "mono".to_owned(),
-                2 => "stereo".to_owned(),
-                n => format!("{n} channels"),
+                1 => t!("preview-media-mono"),
+                2 => t!("preview-media-stereo"),
+                n => t!("preview-media-channel-count", count = n),
             }
         );
         if audio.bitrate() > 0 {
@@ -735,8 +796,7 @@ fn describe_streams(info: &gst_pbutils::DiscovererInfo, out: &mut Discovered) {
         if let Some(language) = audio.language() {
             let _ = write!(text, " ({language})");
         }
-        out.streams
-            .push(("Audio".to_owned(), text.trim().to_owned()));
+        out.streams.push((AUDIO, text.trim().to_owned()));
     }
 }
 
@@ -761,9 +821,9 @@ fn collect_tags(tags: &gst::TagList, out: &mut Discovered) {
         };
         if let Some(text) = tag_text(value)
             && !text.trim().is_empty()
-            && !out.tags.iter().any(|(k, _)| k == label)
+            && !out.tags.iter().any(|(k, _)| *k == label)
         {
-            out.tags.push((label.to_owned(), text));
+            out.tags.push((label, text));
         }
     }
 }

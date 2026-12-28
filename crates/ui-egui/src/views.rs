@@ -8,28 +8,31 @@ use std::collections::BTreeMap;
 use egui::{Align, Sense};
 use egui_extras::{Column as TableColumn, TableBuilder};
 use ext::{ActionId, Badge, CellValue, ColumnDef, t};
-use model::{Column, IconSize, SelectionChange, SortDir, Tab, ViewMode};
+use model::{IconSize, Line, SelectionChange, Tab, ViewMode};
 use types::{Entry, EntryId, EntryKind};
 
 use crate::dnd::{self, Spring, Target, Zone};
+use crate::focus;
 use crate::inline::{EditKind, EditOutcome, RowEdit, editor};
 use crate::keys::Intent;
+use crate::marquee::{self, Arrangement, Order};
+use crate::menus::MenuAt;
 use crate::shell::{PaneCx, Request};
 use crate::theme::{self, COLUMN_HEADER, Scheme, TEXT_BODY, TEXT_SECONDARY};
-use crate::{format, menus, portal};
+use crate::{columns, format, menus, portal, widgets};
 
 /// The inset of a row's background from the pane's edges (SPEC.md *Row
 /// states*).
 const ROW_INSET: f32 = 6.0;
 /// Where the Name column's content starts: the icon sits 6 px inside the
 /// row background, which is itself `ROW_INSET` from the pane's edge.
-const NAME_INSET: f32 = ROW_INSET + 6.0;
+pub(crate) const NAME_INSET: f32 = ROW_INSET + 6.0;
 
-/// The columns' default widths in points; Name's default is what the
-/// others leave, and the last column takes what is left.
-const SIZE_WIDTH: f32 = 80.0;
-const TYPE_WIDTH: f32 = 110.0;
-const MODIFIED_WIDTH: f32 = 130.0;
+/// The room between the text of one column and that of the next: 14 px,
+/// and one more because a text is placed on whole pixels.
+const TEXT_GAP: f32 = 15.0;
+/// The width of the text of a plugin's column, whose usual content Rick
+/// does not know.
 const EXTRA_WIDTH: f32 = 90.0;
 /// No column gets narrower than this (SPEC.md *File list*).
 pub const COLUMN_MIN: f32 = 48.0;
@@ -118,24 +121,67 @@ fn name_taken(tab: &Tab, name: &str) -> bool {
     tab.listing.entries().iter().any(|e| e.name == name)
 }
 
-/// A row's height: the density's `row/height` token, less the spacing the
-/// table puts between rows, so the pitch of the rows is the token.
+/// A row's height: the density's `row/height` token, less the spacing `ui`
+/// puts between two things, so the pitch of rows laid out with it is the
+/// token. The details list's own rows are the whole token tall.
 #[must_use]
 pub fn row_height(ui: &egui::Ui) -> f32 {
     (crate::theme::metrics(ui.ctx()).row_height - ui.spacing().item_spacing.y).max(1.0)
 }
 
-/// Draws the active view of `cx`. A right click on empty space, below the
-/// last row or anywhere in an empty folder, opens the context menu for the
-/// folder itself with nothing selected.
+/// Makes the list in `area` a stop of Tab and notes whether it has the
+/// keyboard. Its row with the cursor shows the focus, and comes into view
+/// for it; returns whether there is none, so that the list has to.
+fn tab_stop(ui: &egui::Ui, cx: &mut PaneCx<'_>, area: egui::Rect) -> bool {
+    let id = focus::list_id(cx.app.model().window_of(cx.pane), cx.tab_id);
+    let stop = focus::list(ui, id, area, &t!("list-name"));
+    cx.tab_ui.keyboard = stop.keyboard;
+    if !stop.focused {
+        return false;
+    }
+    let cursor = cx.tab_ui.cursor;
+    let at = cursor.and_then(|cursor| cx.tab.row_of(cursor));
+    if stop.gained && at.is_some() {
+        cx.tab_ui.scroll_to = at;
+    }
+    at.is_none()
+}
+
+/// Draws the active view of `cx`. A click on empty space, below the last
+/// row or anywhere in an empty folder, clears the selection; a right click
+/// there opens the context menu for the folder itself as well, and a drag
+/// that begins there draws the selection rectangle.
 pub fn show(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
-    // Registered first, so every row drawn after it wins the pointer.
     let area = ui.available_rect_before_wrap();
+    let overview = vfs_rick::Virtual::of(&cx.tab.location).filter(|v| v.is_overview());
+    // Nothing to list yet, or nothing at all: the loading portal or the
+    // empty-folder message take the view's place, unless a New file or New
+    // folder is being named.
+    // Groups that are all collapsed are something to show.
+    let bare = overview.is_none()
+        && cx.tab.row_count() == 0
+        && cx.tab.grouping().is_none_or(|g| g.groups().is_empty())
+        && cx.tab_ui.edit.is_none();
+    let table = overview.is_none()
+        && !bare
+        && cx.tab.lost.is_none()
+        && matches!(cx.tab.view, ViewMode::Details | ViewMode::Tree);
+    // The empty space, registered first, so every row drawn after it wins
+    // the pointer. The column header is no part of it.
+    let header = if table { COLUMN_HEADER } else { 0.0 };
     let background = ui.interact(
-        area,
+        egui::Rect::from_min_max(
+            egui::pos2(area.left(), (area.top() + header).min(area.bottom())),
+            area.max,
+        ),
         ui.id().with(("empty-space", cx.tab_id)),
-        egui::Sense::click(),
+        egui::Sense::CLICK | egui::Sense::DRAG,
     );
+    if cx.tab_ui.menu_ctx.is_some() && !egui::Popup::is_any_open(ui.ctx()) {
+        cx.tab_ui.menu_ctx = None;
+    }
+    let unseen = tab_stop(ui, cx, area);
+    cx.tab_ui.arrangement = None;
     if let Some(offset) = restore_scroll(cx) {
         cx.tab_ui.pending_offset = Some(offset);
     }
@@ -156,11 +202,6 @@ pub fn show(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
     {
         dnd::highlight(ui.painter(), ui.visuals(), area);
     }
-    let overview = vfs_rick::Virtual::of(&cx.tab.location).filter(|v| v.is_overview());
-    // Nothing to list yet, or nothing at all: the loading portal or the
-    // empty-folder message take the view's place, unless a New file or New
-    // folder is being named.
-    let bare = overview.is_none() && cx.tab.row_count() == 0 && cx.tab_ui.edit.is_none();
     if let Some(lost) = cx.tab.lost.clone() {
         // The connection is lost: the card takes the list's place, and the
         // tab stays where it is.
@@ -183,27 +224,33 @@ pub fn show(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
             }
         }
     }
-    if background.secondary_clicked() && !cx.tab.selection.is_empty() {
-        cx.requests.push(Request::Command(app::Command::Select {
-            pane: cx.pane,
-            change: SelectionChange::Clear,
-        }));
+    if unseen {
+        ui.painter().rect_stroke(
+            area,
+            theme::metrics(ui.ctx()).corner_radius(),
+            theme::scheme(ui).focus_ring(),
+            egui::StrokeKind::Inside,
+        );
     }
-    if background.secondary_clicked() || background.context_menu_opened() {
+    marquee::follow(ui, cx, &background);
+    menu_left(cx, &background);
+    if background.clicked() || background.secondary_clicked() {
+        cx.tab_ui.last_click = None;
         if !cx.focused {
             cx.requests.push(Request::FocusPane(cx.pane));
         }
-        let action_ctx = ext::ActionCtx {
-            pane: cx.pane,
-            location: cx.tab.location.clone(),
-            selection: Vec::new(),
-            invoked_from: ext::Invocation::ContextMenu,
-            other: cx
-                .app
-                .action_ctx(cx.pane, ext::Invocation::ContextMenu)
-                .and_then(|c| c.other),
-        };
-        menus::context_popup(&background).show(|ui| menus::context_menu(ui, cx, &action_ctx, None));
+        if !cx.tab.selection.is_empty() {
+            cx.requests.push(Request::Command(app::Command::Select {
+                pane: cx.pane,
+                change: SelectionChange::Clear,
+            }));
+        }
+    }
+    if background.secondary_clicked() || background.context_menu_opened() {
+        if background.secondary_clicked() {
+            cx.tab_ui.menu_ctx = None;
+        }
+        menus::context_popup(&background).show(|ui| menus::context_menu(ui, cx, None));
     }
 }
 
@@ -232,7 +279,7 @@ fn empty_state(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
         ui,
         centre + egui::vec2(0.0, 14.0),
         egui::RichText::new(title)
-            .size(TEXT_BODY)
+            .font(crate::fonts::medium(TEXT_BODY))
             .color(scheme.text_primary),
     );
     if !filtered {
@@ -311,6 +358,7 @@ fn restore_scroll(cx: &mut PaneCx<'_>) -> Option<f32> {
         if cx.tab_ui.last_location.is_some() {
             cx.tab_ui.restore_scroll = None;
         }
+        cx.tab_ui.marquee = None;
         cx.tab_ui.last_location = Some(cx.tab.location.clone());
     }
     if cx.tab_ui.restore_scroll.is_some() {
@@ -409,8 +457,9 @@ fn finish_edit(cx: &mut PaneCx<'_>, outcome: EditOutcome) {
 }
 
 /// Registers a row as a drop zone, a folder row to move into and a file row
-/// as a silent no-op, and paints its highlight.
-fn row_zone(ui: &egui::Ui, cx: &mut PaneCx<'_>, entry: &Entry, rect: egui::Rect) {
+/// as a silent no-op, and paints its highlight, `inset` from its top and
+/// its bottom as the row's background is.
+fn row_zone(ui: &egui::Ui, cx: &mut PaneCx<'_>, entry: &Entry, rect: egui::Rect, inset: f32) {
     if !cx.dnd.active() {
         return;
     }
@@ -432,7 +481,11 @@ fn row_zone(ui: &egui::Ui, cx: &mut PaneCx<'_>, entry: &Entry, rect: egui::Rect)
         target,
     };
     if cx.dnd.zone(zone) {
-        dnd::highlight(ui.painter(), ui.visuals(), rect);
+        dnd::highlight(
+            ui.painter(),
+            ui.visuals(),
+            rect.shrink2(egui::vec2(0.0, inset)),
+        );
     }
 }
 
@@ -467,6 +520,38 @@ fn drag_start(cx: &mut PaneCx<'_>, index: usize, response: &egui::Response) {
         items,
         right_button,
     });
+}
+
+/// Opens the context menu on the `row` of entry `id` if the keyboard asked
+/// for it there.
+pub(crate) fn menu_of_row(menu: &mut Option<MenuAt>, id: Option<EntryId>, row: &egui::Response) {
+    let Some(MenuAt::Row { id: wanted, .. }) = *menu else {
+        return;
+    };
+    // A row of which only an edge shows is scrolled into view first.
+    let visible = row.interact_rect.height() > row.rect.height() / 2.0;
+    if visible && id == Some(wanted) {
+        *menu = None;
+        menus::open_for_keyboard(row, false);
+    }
+}
+
+/// A context menu the keyboard asked for and no row has opened: that of
+/// the folder on `background`, or one whose row has to be scrolled into
+/// view.
+fn menu_left(cx: &mut PaneCx<'_>, background: &egui::Response) {
+    match cx.tab_ui.menu.take() {
+        None => {}
+        Some(MenuAt::Folder) => menus::open_for_keyboard(background, true),
+        Some(MenuAt::Row { id, tries }) => {
+            let at = cx.tab.rows().position(|entry| entry.id == id);
+            if let Some(tries) = tries.checked_sub(1).filter(|_| at.is_some()) {
+                cx.tab_ui.scroll_to = at;
+                cx.tab_ui.menu = Some(MenuAt::Row { id, tries });
+                background.ctx.request_repaint();
+            }
+        }
+    }
 }
 
 /// Whether a response is worth a second look after the layout: a click of
@@ -530,6 +615,11 @@ pub fn icons(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, size: IconSize) {
                     let response =
                         icon_cell_ui(ui, cx, entry, cell_w, cell_h, thumb, show_extensions);
                     drawn.push((index, response.rect));
+                    menu_of_row(
+                        &mut cx.tab_ui.menu,
+                        cx.tab.row(index).map(|e| e.id),
+                        &response,
+                    );
                     if interacted(&response) {
                         clicked.push((index, response));
                     }
@@ -538,21 +628,33 @@ pub fn icons(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, size: IconSize) {
         }
     });
     cx.tab_ui.scroll_offset = out.state.offset.y;
-    zones_for(ui, cx, &drawn);
+    cx.tab_ui.arrangement = Some(Arrangement {
+        viewport: out.inner_rect,
+        offset: out.state.offset,
+        content: out.content_size,
+        count,
+        order: Order::Grid {
+            columns,
+            cell: egui::vec2(cell_w, cell_h),
+            gap: spacing,
+        },
+    });
+    zones_for(ui, cx, &drawn, 0.0);
     for (index, response) in clicked {
         drag_start(cx, index, &response);
         interact(ui, cx, index, &response);
     }
 }
 
-/// Registers the drawn rows as drop zones.
-fn zones_for(ui: &egui::Ui, cx: &mut PaneCx<'_>, drawn: &[(usize, egui::Rect)]) {
+/// Registers the drawn rows as drop zones, their highlight `inset` from
+/// each row's top and bottom.
+fn zones_for(ui: &egui::Ui, cx: &mut PaneCx<'_>, drawn: &[(usize, egui::Rect)], inset: f32) {
     if !cx.dnd.active() {
         return;
     }
     for (index, rect) in drawn {
         if let Some(entry) = cx.tab.row(*index).cloned() {
-            row_zone(ui, cx, &entry, *rect);
+            row_zone(ui, cx, &entry, *rect, inset);
         }
     }
 }
@@ -569,7 +671,7 @@ fn icon_cell_ui(
     show_extensions: bool,
 ) -> egui::Response {
     let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(cell_w, cell_h), egui::Sense::click_and_drag());
+        ui.allocate_exact_size(egui::vec2(cell_w, cell_h), Sense::CLICK | Sense::DRAG);
     let name = display_name(entry, show_extensions).to_owned();
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &name));
     if !ui.is_rect_visible(rect) {
@@ -590,7 +692,7 @@ fn icon_cell_ui(
     } else if response.hovered() {
         ui.painter().rect_filled(rect, radius, scheme.bg_subtle);
     }
-    if cx.focused && cx.tab_ui.cursor == Some(entry.id) {
+    if cx.focused && cx.tab_ui.keyboard && cx.tab_ui.cursor == Some(entry.id) {
         ui.painter()
             .rect_stroke(rect, radius, scheme.focus_ring(), egui::StrokeKind::Inside);
     }
@@ -601,8 +703,12 @@ fn icon_cell_ui(
     // Pixels are points here: thumbnails are rendered at logical size.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let px = (thumb * ui.ctx().pixels_per_point()).round().max(1.0) as u32;
-    let wants_thumbnail = entry.kind == EntryKind::File;
-    let drawn = match cx.thumbnails.get(entry.id, px) {
+    let thumbnail = if entry.kind == EntryKind::File {
+        cx.thumbnails.get(cx.pane, entry, px)
+    } else {
+        crate::thumbs::Thumb::Unavailable
+    };
+    let drawn = match thumbnail {
         crate::thumbs::Thumb::Ready(texture) => {
             let size = texture.size_vec2();
             let scale = (thumb / size.x)
@@ -612,8 +718,7 @@ fn icon_cell_ui(
             egui::Image::new((texture.id(), fitted.size())).paint_at(ui, fitted);
             true
         }
-        crate::thumbs::Thumb::Missing if wants_thumbnail => {
-            cx.thumbnails.requested(entry.id, px);
+        crate::thumbs::Thumb::Missing => {
             cx.requests.push(Request::Command(app::Command::Thumbnail {
                 pane: cx.pane,
                 id: entry.id,
@@ -621,20 +726,22 @@ fn icon_cell_ui(
             }));
             false
         }
-        _ => false,
+        crate::thumbs::Thumb::Pending | crate::thumbs::Thumb::Unavailable => false,
     };
     if !drawn {
-        let color = if selected && cx.focused {
+        let colour = if selected && cx.focused {
             scheme.text_on_selected
         } else {
-            scheme.text_primary
+            scheme.icon_default
         };
+        let glyph = icon(entry);
+        let (font, colour) = crate::icons::content(glyph, thumb * 0.6, scheme, colour);
         ui.painter().text(
             image_rect.center(),
             egui::Align2::CENTER_CENTER,
-            icon(entry),
-            egui::FontId::proportional(thumb * 0.6),
-            color,
+            glyph,
+            font,
+            colour,
         );
     }
     let decoration = cx.tab.decorations.get(&entry.id);
@@ -697,8 +804,17 @@ fn icon_cell_ui(
 #[allow(clippy::too_many_lines)]
 pub fn details(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
     let settings = &cx.app.model().settings;
-    let height = row_height(ui);
-    let count = cx.tab.row_count();
+    // The rows touch: each is `row/height` tall, and the room between two
+    // backgrounds is painted, not left out (SPEC.md *File list*).
+    let gap = ui.spacing().item_spacing.y;
+    let height = theme::metrics(ui.ctx()).row_height;
+    ui.spacing_mut().item_spacing.y = 0.0;
+    // Grouped, the lines are headers and rows.
+    let grouping = cx.tab.grouping();
+    let count = match &grouping {
+        Some(grouping) => grouping.lines(),
+        None => cx.tab.row_count(),
+    };
     // A New file or New folder in progress is the first row.
     let new_row = usize::from(
         cx.tab_ui
@@ -706,8 +822,7 @@ pub fn details(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
             .as_ref()
             .is_some_and(|e| matches!(e.kind, EditKind::NewFile | EditKind::NewFolder)),
     );
-    cx.tab_ui.visible_rows =
-        ((ui.available_height() / (height + ui.spacing().item_spacing.y)) as usize).max(1);
+    cx.tab_ui.visible_rows = ((ui.available_height() / height) as usize).max(1);
     // egui's labels select text by default, and a text-selectable label takes
     // the click before the row under it sees it. A click on a name selects
     // the row, so the cells' labels only hover.
@@ -724,85 +839,64 @@ pub fn details(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
     ui.visuals_mut().widgets.hovered.weak_bg_fill = egui::Color32::TRANSPARENT;
     let scheme = theme::scheme(ui);
     let radius = theme::metrics(ui.ctx()).corner_radius();
-    // The header band: `bg/subtle` between two hairlines, the width of the
-    // list (SPEC.md *File list*).
+    // The header band, the width of the list, on the pane's own surface
+    // (SPEC.md *File list*).
     let outer = ui.available_rect_before_wrap();
     let band = egui::Rect::from_min_size(outer.min, egui::vec2(outer.width(), COLUMN_HEADER));
     cx.tab_ui.header_band = Some(band);
-    ui.painter().rect_filled(band, 0.0, scheme.bg_subtle);
-    for y in [band.top() + 0.5, band.bottom() - 0.5] {
-        ui.painter().hline(band.x_range(), y, scheme.hairline());
-    }
+    // Behind the titles, for a right-click beside them.
+    let band_response = ui.interact(
+        band,
+        egui::Id::new(("column-header", cx.tab_id)),
+        Sense::CLICK,
+    );
     let row_x = egui::Rangef::new(outer.left() + ROW_INSET, outer.right() - ROW_INSET);
-    let clip = ui.clip_rect();
+    // The rows end under the header band: one scrolled half beneath it is
+    // not painted over the titles.
+    let mut clip = ui.clip_rect();
+    clip.min.y = clip.min.y.max(band.bottom());
     // The columns' widths are the tab's (SPEC.md *File list*): the ones the
-    // user gave, or the defaults, Name's being what the others leave; the
-    // last column takes what is left. The table lays them out as given and
-    // the header's boundaries below do the resizing.
-    let spacing_x = ui.spacing().item_spacing.x;
-    let ids = column_ids(&extra);
-    let widths = column_widths(cx.tab, &ids, outer.width(), spacing_x);
+    // user gave, or those of their usual content, Name's being what the
+    // others leave; the last column takes what is left. The table lays them
+    // out as given and the header's boundaries below do the resizing.
+    let ids = columns::wanted(cx.tab, &extra);
+    cx.tab_ui.columns.clone_from(&ids);
+    let (widths, last_least) = column_widths(ui, cx, &ids, &extra, outer.width());
     let mut builder = TableBuilder::new(ui)
         .id_salt(("details", cx.tab_id))
         .striped(false)
         .resizable(false)
-        .sense(Sense::click_and_drag())
+        // The cells take no clicks: one widget under them is the row.
+        .sense(Sense::hover())
         .auto_shrink([false, false])
         .cell_layout(egui::Layout::left_to_right(Align::Center));
     let last = widths.len() - 1;
     for (i, width) in widths.iter().enumerate() {
         builder = builder.column(if i == last {
-            TableColumn::remainder().at_least(COLUMN_MIN).clip(true)
+            TableColumn::remainder().at_least(last_least).clip(true)
         } else {
             TableColumn::exact(*width).clip(true)
         });
     }
     if let Some(row) = cx.tab_ui.scroll_to.take() {
-        builder = builder.scroll_to_row(row + new_row, Some(Align::Center));
+        let line = grouping.as_ref().map_or(row, |g| g.line_of(row));
+        builder = builder.scroll_to_row(line + new_row, Some(Align::Center));
     }
     if let Some(offset) = cx.tab_ui.pending_offset.take() {
         builder = builder.vertical_scroll_offset(offset);
     }
 
-    let sort = cx.tab.sort;
-    let mut sort_request = None;
-    // The right edge of every header cell, the cell's own rectangle: the
-    // boundaries between the columns, handled after the table.
-    let mut edges: Vec<f32> = Vec::with_capacity(widths.len());
-    let table = builder.header(COLUMN_HEADER, |mut row| {
-        for (label, column) in [
-            (t!("list-column-name"), Column::Name),
-            (t!("list-column-size"), Column::Size),
-            (t!("list-column-type"), Column::Type),
-            (t!("list-column-modified"), Column::Modified),
-        ] {
+    let mut header = columns::Header::default();
+    let mut table = builder.header(COLUMN_HEADER, |mut row| {
+        for (i, id) in ids.iter().enumerate() {
             row.col(|ui| {
-                edges.push(ui.max_rect().right());
-                if column == Column::Name {
-                    ui.add_space(NAME_INSET);
-                }
-                if column == Column::Size {
-                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        if sort_header(ui, &label, column, sort) {
-                            sort_request = Some(column);
-                        }
-                    });
-                } else if sort_header(ui, &label, column, sort) {
-                    sort_request = Some(column);
-                }
-            });
-        }
-        for def in &extra {
-            row.col(|ui| {
-                edges.push(ui.max_rect().right());
-                ui.label(
-                    egui::RichText::new(def.label.get())
-                        .size(TEXT_SECONDARY)
-                        .color(theme::scheme(ui).text_secondary),
-                );
+                let insets = text_insets(ui, i, ids.len());
+                header.cell(ui, id, insets, cx, &extra);
             });
         }
     });
+    // Half the room between two rows' backgrounds above the first one too.
+    table.ui_mut().add_space(gap / 2.0);
     let show_extensions = settings.show_extensions;
     let zebra = settings.zebra_stripes;
     let dates = format::Dates {
@@ -810,13 +904,31 @@ pub fn details(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
         format: cx.app.model().settings.date_format,
     };
     let tab = cx.tab;
+    let tab_id = cx.tab_id;
     let is_tree = tab.view == ViewMode::Tree;
     let focused = cx.focused;
-    let cursor = cx.tab_ui.cursor;
+    let cursor = cx.tab_ui.cursor.filter(|_| cx.tab_ui.keyboard);
     let edit = &mut cx.tab_ui.edit;
     let mut clicked: Vec<(usize, egui::Response)> = Vec::new();
     let mut drawn: Vec<(usize, egui::Rect)> = Vec::new();
     let mut toggled: Vec<EntryId> = Vec::new();
+    let mut folded: Option<usize> = None;
+    let look = RowLook {
+        ids: &ids,
+        depth: 0,
+        is_tree,
+        show_extensions,
+        dates,
+        focused,
+        cursor,
+        zebra: false,
+        row_x,
+        clip,
+        inset: gap / 2.0,
+        id: egui::Id::NULL,
+        scheme,
+        radius,
+    };
     let mut outcome: Option<EditOutcome> = None;
     let out = table.body(|body| {
         body.rows(height, count + new_row, |mut row| {
@@ -824,11 +936,26 @@ pub fn details(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
             if new_row == 1 {
                 if index == 0 {
                     if let Some(edit) = edit.as_mut() {
-                        outcome = Some(new_row_ui(&mut row, tab, edit, &extra));
+                        outcome = Some(new_row_ui(&mut row, tab, edit, &ids, gap / 2.0));
                     }
                     return;
                 }
                 index -= 1;
+            }
+            match grouping.as_ref().map(|g| (g, g.line(index))) {
+                None => {}
+                Some((_, Some(Line::Row(row)))) => index = row,
+                Some((grouping, Some(Line::Header(at)))) => {
+                    let look = RowLook {
+                        id: egui::Id::new(("details-group", tab_id, &grouping.groups()[at].key)),
+                        ..look
+                    };
+                    if group_row(&mut row, &grouping.groups()[at], look) {
+                        folded = Some(at);
+                    }
+                    return;
+                }
+                Some((_, None)) => return,
             }
             let Some(entry) = tab.row(index) else {
                 return;
@@ -839,19 +966,11 @@ pub fn details(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
                 tab,
                 edit,
                 entry,
-                &extra,
                 RowLook {
                     depth,
-                    is_tree,
-                    show_extensions,
-                    dates,
-                    focused,
-                    cursor,
                     zebra: zebra && index % 2 == 1,
-                    row_x,
-                    clip,
-                    scheme,
-                    radius,
+                    id: egui::Id::new(("details-row", tab_id, index)),
+                    ..look
                 },
             );
             if output.toggle {
@@ -860,15 +979,36 @@ pub fn details(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
             if output.edit.is_some() {
                 outcome = output.edit;
             }
-            let response = row.response();
-            drawn.push((index, response.rect));
-            if interacted(&response) {
-                clicked.push((index, response));
+            if let Some(response) = output.response {
+                drawn.push((index, response.rect));
+                menu_of_row(
+                    &mut cx.tab_ui.menu,
+                    cx.tab.row(index).map(|e| e.id),
+                    &response,
+                );
+                if interacted(&response) {
+                    clicked.push((index, response));
+                }
             }
         });
     });
     cx.tab_ui.scroll_offset = out.state.offset.y;
-    column_boundaries(ui, cx, band, &edges, &ids, &widths, &extra);
+    cx.tab_ui.arrangement = Some(Arrangement {
+        viewport: out.inner_rect,
+        offset: out.state.offset,
+        content: out.content_size,
+        count,
+        order: Order::Lines {
+            top: new_row as f32 * height,
+            height,
+        },
+    });
+    let boundaries = column_boundaries(ui, cx, band, &header.edges(), &ids, &widths, &extra);
+    let band_response = match boundaries {
+        Some(boundaries) => band_response.union(boundaries),
+        None => band_response,
+    };
+    header.finish(ui, cx, band_response, &extra);
     if let Some(outcome) = outcome {
         finish_edit(cx, outcome);
     }
@@ -880,22 +1020,15 @@ pub fn details(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
             app::Command::TreeExpand { pane: cx.pane, id }
         }));
     }
-    zones_for(ui, cx, &drawn);
-    if let Some(column) = sort_request {
-        let dir = if sort.by == column {
-            match sort.dir {
-                SortDir::Ascending => SortDir::Descending,
-                SortDir::Descending => SortDir::Ascending,
-            }
-        } else {
-            SortDir::Ascending
-        };
-        cx.requests.push(Request::Command(app::Command::Sort {
-            pane: cx.pane,
-            by: column,
-            dir,
-        }));
+    if let Some(group) = folded.and_then(|at| grouping?.groups().get(at).cloned()) {
+        cx.requests
+            .push(Request::Command(app::Command::CollapseGroup {
+                pane: cx.pane,
+                group: group.key,
+                collapsed: !group.collapsed,
+            }));
     }
+    zones_for(ui, cx, &drawn, gap / 2.0);
     for (index, response) in clicked {
         drag_start(cx, index, &response);
         interact(ui, cx, index, &response);
@@ -905,7 +1038,9 @@ pub fn details(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
 /// How a details row is drawn.
 #[derive(Debug, Clone, Copy)]
 #[allow(clippy::struct_excessive_bools)]
-struct RowLook {
+struct RowLook<'a> {
+    /// The columns that are there, in order.
+    ids: &'a [&'static str],
     /// Indent level in Tree view.
     depth: u16,
     /// Whether folders get a chevron.
@@ -923,14 +1058,32 @@ struct RowLook {
     /// The x range of a row's background: the list inset from the pane's
     /// edges.
     row_x: egui::Rangef,
-    /// The list's clip rectangle, so a row's background stops where the
-    /// list does.
+    /// The list's clip rectangle under its header band, so a row's
+    /// background stops where the list does.
     clip: egui::Rect,
+    /// How far the background stays from the row's top and its bottom.
+    inset: f32,
+    /// The id of the widget that is the row.
+    id: egui::Id,
     scheme: &'static Scheme,
     radius: egui::CornerRadius,
 }
 
-impl RowLook {
+impl RowLook<'_> {
+    /// The row as one widget behind its cells, across the whole list
+    /// width: `ui` is its first cell. Every click and drag on the row is
+    /// this widget's, wherever on the row it lands.
+    fn row(&self, ui: &mut egui::Ui) -> egui::Response {
+        let cell = ui.max_rect();
+        let rect = egui::Rect::from_x_y_ranges(self.row_x, cell.y_range());
+        // The cell clips what is in it to itself; the row reaches across
+        // all of them, and up and down as far as the list shows it.
+        let clip = egui::Rect::from_x_y_ranges(self.clip.x_range(), ui.clip_rect().y_range());
+        let mut wide = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        wide.set_clip_rect(clip);
+        wide.interact(rect, self.id, Sense::CLICK | Sense::DRAG)
+    }
+
     /// Paints the row's background behind `cell`, the first cell of the
     /// row, across the whole list width (SPEC.md *Row states*): zebra
     /// tint, hover `bg/subtle`, the selection in `bg/selected-soft` or
@@ -943,7 +1096,8 @@ impl RowLook {
         selected: bool,
         id: EntryId,
     ) -> Option<egui::Color32> {
-        let rect = egui::Rect::from_x_y_ranges(self.row_x, ui.max_rect().y_range());
+        let row = egui::Rect::from_x_y_ranges(self.row_x, ui.max_rect().y_range());
+        let rect = row.shrink2(egui::vec2(0.0, self.inset));
         // The cell's painter is clipped to the cell; the background spans
         // the row, so the clip is set outright.
         let mut painter = ui.painter().clone();
@@ -951,7 +1105,7 @@ impl RowLook {
         let hovered = ui
             .ctx()
             .pointer_hover_pos()
-            .is_some_and(|p| rect.contains(p) && self.clip.contains(p));
+            .is_some_and(|p| row.contains(p) && self.clip.contains(p));
         paint_row_states(
             &painter,
             rect,
@@ -1019,164 +1173,298 @@ fn paint_row_states(
     text
 }
 
+/// The header of a group (specs/functions.md *Group by*), as high as a row
+/// and as wide as the list: the chevron, what the entries have in common
+/// and how many there are. Returns whether it was clicked, which hides the
+/// rows under it or shows them again.
+fn group_row(
+    row: &mut egui_extras::TableRow<'_, '_>,
+    group: &model::Group,
+    look: RowLook<'_>,
+) -> bool {
+    let mut clicked = false;
+    row.col(|ui| {
+        let response = look.row(ui);
+        let label = crate::groups::label(group);
+        let count = group.count.to_string();
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::CollapsingHeader,
+                true,
+                format!("{label}, {count}"),
+            )
+        });
+        clicked = response.clicked();
+        let rect = response.rect;
+        let mut painter = ui.painter().clone();
+        painter.set_clip_rect(rect.expand(1.0).intersect(look.clip));
+        if response.hovered() {
+            painter.rect_filled(
+                rect.shrink2(egui::vec2(0.0, look.inset)),
+                look.radius,
+                look.scheme.bg_subtle,
+            );
+        }
+        let left = rect.left() + NAME_INSET - ROW_INSET;
+        let body = egui::TextStyle::Body.resolve(ui.style());
+        let chevron = if group.collapsed {
+            crate::icons::TREE_CLOSED
+        } else {
+            crate::icons::TREE_OPEN
+        };
+        let text = |x: f32, text: String, font: egui::FontId, colour: egui::Color32| {
+            painter
+                .text(
+                    egui::pos2(x, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    text,
+                    font,
+                    colour,
+                )
+                .right()
+        };
+        text(
+            left,
+            chevron.to_owned(),
+            egui::FontId::proportional(TEXT_SECONDARY),
+            look.scheme.icon_default,
+        );
+        let end = text(
+            left + CHEVRON + ui.spacing().item_spacing.x,
+            label,
+            body,
+            look.scheme.text_primary,
+        );
+        text(
+            end + 8.0,
+            count,
+            egui::FontId::proportional(TEXT_SECONDARY),
+            look.scheme.text_secondary,
+        );
+    });
+    for _ in 1..look.ids.len() {
+        row.col(|_ui| {});
+    }
+    clicked
+}
+
 /// What a details row produced.
 #[derive(Debug, Default)]
 struct RowOutput {
+    /// The row itself, for its clicks and drags.
+    response: Option<egui::Response>,
     /// The chevron was clicked: expand or collapse the folder.
     toggle: bool,
     /// The row's inline editor finished a frame.
     edit: Option<EditOutcome>,
 }
 
-/// The first row while a New file or New folder is being named.
+/// The first row while a New file or New folder is being named; its editor
+/// stays `inset` from the row's top and bottom, as a row's background does.
 fn new_row_ui(
     row: &mut egui_extras::TableRow<'_, '_>,
     tab: &Tab,
     edit: &mut RowEdit,
-    extra: &[ColumnDef],
+    ids: &[&'static str],
+    inset: f32,
 ) -> EditOutcome {
     let mut outcome = EditOutcome::Editing;
-    row.col(|ui| {
-        ui.add_space(NAME_INSET);
-        let glyph = match edit.kind {
-            EditKind::NewFolder => crate::icons::FOLDER,
-            _ => crate::icons::by_extension(&edit.text),
-        };
-        cell(ui, glyph);
-        let rect = egui::Rect::from_min_max(ui.cursor().min, ui.max_rect().max)
-            .shrink2(egui::vec2(0.0, 1.0));
-        outcome = editor(ui, edit, rect, false, &|name| name_taken(tab, name));
-    });
-    row.col(|ui| {
-        cell(
-            ui,
-            egui::RichText::new(match edit.kind {
-                EditKind::NewFolder => "Folder",
-                _ => "New file",
-            })
-            .weak(),
-        );
-    });
-    row.col(|_ui| {});
-    row.col(|_ui| {});
-    for _ in extra {
-        row.col(|_ui| {});
+    for (i, id) in ids.iter().enumerate() {
+        row.col(|ui| {
+            let ui = &mut text_ui(ui, i, ids.len());
+            match *id {
+                "name" => {
+                    let glyph = match edit.kind {
+                        EditKind::NewFolder => crate::icons::FOLDER,
+                        _ => crate::icons::by_extension(&edit.text),
+                    };
+                    let outline = theme::scheme(ui).icon_default;
+                    glyph_cell(ui, glyph, outline);
+                    let rect = egui::Rect::from_min_max(ui.cursor().min, ui.max_rect().max)
+                        .shrink2(egui::vec2(0.0, inset + 1.0));
+                    outcome = editor(ui, edit, rect, false, &|name| name_taken(tab, name));
+                }
+                "type" => {
+                    cell(
+                        ui,
+                        egui::RichText::new(match edit.kind {
+                            EditKind::NewFolder => t!("type-folder"),
+                            _ => t!("action-new-file"),
+                        })
+                        .weak(),
+                    );
+                }
+                _ => {}
+            }
+        });
     }
     outcome
 }
 
-/// One row of the details table: chevron and indent in Tree view, icon,
-/// badge, name (or its editor), type, date, size and the decorators'
-/// columns.
+/// One row of the details table, a cell for each of the look's columns.
 fn details_row(
     row: &mut egui_extras::TableRow<'_, '_>,
     tab: &Tab,
     edit: &mut Option<RowEdit>,
     entry: &Entry,
-    extra: &[ColumnDef],
-    look: RowLook,
+    look: RowLook<'_>,
 ) -> RowOutput {
     let mut output = RowOutput::default();
     let selected = tab.selection.contains(&entry.id);
-    let decoration = tab.decorations.get(&entry.id);
     let mut selection_text: Option<egui::Color32> = None;
-    row.col(|ui| {
-        selection_text = look.paint_background(ui, selected, entry.id);
-        if let Some(colour) = selection_text {
-            ui.visuals_mut().override_text_color = Some(colour);
-        }
-        ui.add_space(NAME_INSET);
-        if look.is_tree {
-            ui.add_space(f32::from(look.depth) * TREE_INDENT);
-            if entry.kind == EntryKind::Dir {
-                let expanded = tab.tree.expanded.contains(&entry.id);
-                let glyph = if expanded {
-                    crate::icons::TREE_OPEN
-                } else {
-                    crate::icons::TREE_CLOSED
-                };
-                let chevron = ui.add_sized(
-                    [CHEVRON, ui.available_height()],
-                    egui::Button::new(egui::RichText::new(glyph).weak()).frame(false),
-                );
-                if chevron.clicked() {
-                    output.toggle = true;
-                }
-            } else {
-                ui.add_space(CHEVRON + ui.spacing().item_spacing.x);
-            }
-        }
-        cell(ui, icon(entry));
-        if let Some(badge) = decoration.and_then(|d| d.badge) {
-            cell(ui, badge_text(badge));
-        }
-        if let Some(active) = edit
-            .as_mut()
-            .filter(|e| e.kind == EditKind::Rename(entry.id))
-        {
-            let rect = egui::Rect::from_min_max(ui.cursor().min, ui.max_rect().max)
-                .shrink2(egui::vec2(0.0, 1.0));
-            output.edit = Some(editor(ui, active, rect, true, &|name| {
-                name != entry.name && name_taken(tab, name)
-            }));
-            return;
-        }
-        let mut name = egui::RichText::new(shown_name(tab, entry, look.show_extensions));
-        if let Some(tint) = decoration.and_then(|d| d.tint) {
-            name = name.color(color(tint));
-        }
-        cell(ui, name);
-        if look.is_tree && tab.tree.is_loading(entry.id) {
-            cell(ui, egui::RichText::new("…").weak());
-        }
-    });
-    // Size, Type and Modified in `text/secondary` (SPEC.md *File list*); a
-    // folder's size is an em dash until one is asked for.
-    let secondary = look.secondary(selection_text);
-    row.col(|ui| {
-        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-            let text = if entry.kind == EntryKind::Dir {
-                "\u{2014}".to_owned()
-            } else {
-                format::size(entry.size)
-            };
-            cell(ui, egui::RichText::new(text).color(secondary));
-        });
-    });
-    row.col(|ui| {
-        cell(
-            ui,
-            egui::RichText::new(model::type_of(entry)).color(secondary),
-        );
-    });
-    row.col(|ui| {
-        let (written, exact) = look.dates.write(entry.modified);
-        cell(ui, egui::RichText::new(written).color(secondary)).on_hover_text(exact);
-    });
-    for def in extra {
+    for (i, id) in look.ids.iter().enumerate() {
         row.col(|ui| {
-            if let Some(colour) = selection_text {
-                ui.visuals_mut().override_text_color = Some(colour);
+            // The first cell carries the row: the widget that is the whole
+            // row, and its background.
+            if i == 0 {
+                output.response = Some(look.row(ui));
+                selection_text = look.paint_background(ui, selected, entry.id);
             }
-            let value = decoration
-                .and_then(|d| d.cells.iter().find(|(id, _)| *id == def.id).map(|(_, v)| v));
-            match value {
-                Some(CellValue::Text(text)) => {
-                    cell(ui, text);
+            let ui = &mut text_ui(ui, i, look.ids.len());
+            // Every column but Name in `text/secondary` (SPEC.md *File
+            // list*).
+            let secondary = look.secondary(selection_text);
+            match *id {
+                "name" => {
+                    if let Some(colour) = selection_text {
+                        ui.visuals_mut().override_text_color = Some(colour);
+                    }
+                    let outline = selection_text.unwrap_or(look.scheme.icon_default);
+                    name_cell(ui, tab, edit, entry, look, outline, &mut output);
                 }
-                Some(CellValue::Number(n)) => {
+                "size" => {
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        cell(ui, n.to_string());
+                        let text = size_text(tab, entry);
+                        text_cell(ui, egui::RichText::new(text).color(secondary));
                     });
                 }
-                Some(CellValue::Pending) => {
-                    cell(ui, egui::RichText::new("…").weak());
+                "type" => {
+                    let text = format::type_text(entry);
+                    text_cell(ui, egui::RichText::new(text).color(secondary));
                 }
-                None => {}
+                "modified" | "created" | "accessed" => {
+                    let (written, exact) = look.dates.write(date_of(entry, id));
+                    // The exact date is the tooltip, not the one that was cut.
+                    let label = egui::Label::new(egui::RichText::new(written).color(secondary))
+                        .selectable(false)
+                        .truncate()
+                        .show_tooltip_when_elided(false);
+                    ui.add(label).on_hover_text(exact);
+                }
+                id => {
+                    if let Some(colour) = selection_text {
+                        ui.visuals_mut().override_text_color = Some(colour);
+                    }
+                    decorated_cell(ui, tab, entry, id);
+                }
             }
         });
     }
     output
+}
+
+/// The date the column `id` shows.
+fn date_of(entry: &Entry, id: &str) -> Option<std::time::SystemTime> {
+    match id {
+        "created" => entry.created,
+        "accessed" => entry.accessed,
+        _ => entry.modified,
+    }
+}
+
+/// The Name cell: chevron and indent in Tree view, the icon, its `outline`
+/// colour a file's, the badge and the name, or its editor.
+fn name_cell(
+    ui: &mut egui::Ui,
+    tab: &Tab,
+    edit: &mut Option<RowEdit>,
+    entry: &Entry,
+    look: RowLook<'_>,
+    outline: egui::Color32,
+    output: &mut RowOutput,
+) {
+    let decoration = tab.decorations.get(&entry.id);
+    if look.is_tree {
+        ui.add_space(f32::from(look.depth) * TREE_INDENT);
+        if entry.kind == EntryKind::Dir {
+            let expanded = tab.tree.expanded.contains(&entry.id);
+            let glyph = if expanded {
+                crate::icons::TREE_OPEN
+            } else {
+                crate::icons::TREE_CLOSED
+            };
+            let chevron = ui.add_sized(
+                [CHEVRON, ui.available_height()],
+                egui::Button::new(egui::RichText::new(glyph).weak())
+                    .frame(false)
+                    .sense(Sense::CLICK),
+            );
+            if chevron.clicked() {
+                output.toggle = true;
+            }
+        } else {
+            ui.add_space(CHEVRON + ui.spacing().item_spacing.x);
+        }
+    }
+    glyph_cell(ui, icon(entry), outline);
+    if let Some(badge) = decoration.and_then(|d| d.badge) {
+        cell(ui, badge_text(badge));
+    }
+    if let Some(active) = edit
+        .as_mut()
+        .filter(|e| e.kind == EditKind::Rename(entry.id))
+    {
+        let rect = egui::Rect::from_min_max(ui.cursor().min, ui.max_rect().max)
+            .shrink2(egui::vec2(0.0, look.inset + 1.0));
+        output.edit = Some(editor(ui, active, rect, true, &|name| {
+            name != entry.name && name_taken(tab, name)
+        }));
+        return;
+    }
+    let name = shown_name(tab, entry, look.show_extensions);
+    let colour = decoration
+        .and_then(|d| d.tint)
+        .map_or_else(|| ui.visuals().text_color(), color);
+    let (galley, cut) = widgets::elided_in_middle(
+        ui,
+        &name,
+        has_extension(entry, look.show_extensions),
+        &egui::TextStyle::Body.resolve(ui.style()),
+        colour,
+        ui.available_width(),
+    );
+    let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
+    ui.painter().galley(rect.min, galley, colour);
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, name.as_str()));
+    if cut {
+        response.on_hover_text(name);
+    }
+    if look.is_tree && tab.tree.is_loading(entry.id) {
+        cell(ui, egui::RichText::new("…").weak());
+    }
+}
+
+/// What a decorator said for its column `id`.
+fn decorated_cell(ui: &mut egui::Ui, tab: &Tab, entry: &Entry, id: &str) {
+    let value = tab
+        .decorations
+        .get(&entry.id)
+        .and_then(|d| d.cells.iter().find(|(c, _)| c.0 == id));
+    match value.map(|(_, value)| value) {
+        Some(CellValue::Text(text)) => {
+            text_cell(ui, text);
+        }
+        Some(CellValue::Number(n)) => {
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                text_cell(ui, n.to_string());
+            });
+        }
+        Some(CellValue::Pending) => {
+            cell(ui, egui::RichText::new("…").weak());
+        }
+        None => {}
+    }
 }
 
 /// A label in a row that leaves clicks to the row, so a click on the text
@@ -1185,8 +1473,45 @@ fn cell(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) -> egui::Response 
     ui.add(egui::Label::new(text).selectable(false))
 }
 
+/// A [`cell`] whose text ends in an ellipsis where its column does and is
+/// whole in the tooltip then.
+fn text_cell(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
+    ui.add(egui::Label::new(text).selectable(false).truncate())
+}
+
+/// The icon of an entry in a row, `outline` being the colour of one that
+/// is not a folder.
+fn glyph_cell(ui: &mut egui::Ui, glyph: &str, outline: egui::Color32) {
+    let size = egui::TextStyle::Body.resolve(ui.style()).size;
+    let (font, colour) = crate::icons::content(glyph, size, theme::scheme(ui), outline);
+    cell(ui, egui::RichText::new(glyph).font(font).color(colour));
+}
+
+/// Whether the name as the list shows it can end in an extension.
+fn has_extension(entry: &Entry, show_extensions: bool) -> bool {
+    show_extensions && entry.kind != EntryKind::Dir
+}
+
+/// How far the text of the column at `index` of `count` stays from its
+/// cell's edges: [`TEXT_GAP`] between two columns, the cells' own spacing
+/// included, and [`NAME_INSET`] at the pane's edges.
+fn text_insets(ui: &egui::Ui, index: usize, count: usize) -> (f32, f32) {
+    let between = ((TEXT_GAP - ui.spacing().item_spacing.x) / 2.0).max(0.0);
+    let at_edge = |edge: bool| if edge { NAME_INSET } else { between };
+    (at_edge(index == 0), at_edge(index + 1 == count))
+}
+
+/// The part of a row's cell its text is laid out in ([`text_insets`]).
+fn text_ui(ui: &mut egui::Ui, index: usize, count: usize) -> egui::Ui {
+    let (left, right) = text_insets(ui, index, count);
+    let mut rect = ui.max_rect();
+    rect.min.x += left;
+    rect.max.x = (rect.max.x - right).max(rect.min.x);
+    ui.new_child(egui::UiBuilder::new().max_rect(rect))
+}
+
 /// The columns the decorators that apply to the tab's location add.
-fn extra_columns(cx: &PaneCx<'_>) -> Vec<ColumnDef> {
+pub(crate) fn extra_columns(cx: &PaneCx<'_>) -> Vec<ColumnDef> {
     cx.app
         .registry()
         .decorators()
@@ -1210,75 +1535,134 @@ pub fn badge_text(badge: Badge) -> egui::RichText {
         .strong()
 }
 
-/// The id of a column in the tab's width map: the four of the list, then
-/// the decorators' columns by their own ids.
-fn column_key(column: Column) -> &'static str {
-    match column {
-        Column::Name => "name",
-        Column::Size => "size",
-        Column::Type => "type",
-        Column::Modified => "modified",
-        Column::Created => "created",
-        Column::Accessed => "accessed",
-        Column::Items => "items",
+/// The widths the table lays the columns out with, none under
+/// [`COLUMN_MIN`]: the tab's where the user set one, else that of the
+/// column's usual content, and Name takes what the others leave of
+/// `available`. No column leaves (SPEC.md *Narrow panes*). Also the least
+/// width of the last column, which takes the rest: once Name can give no
+/// more it keeps its own and is cut by the pane's edge.
+fn column_widths(
+    ui: &egui::Ui,
+    cx: &mut PaneCx<'_>,
+    ids: &[&str],
+    extra: &[ColumnDef],
+    available: f32,
+) -> (Vec<f32>, f32) {
+    let spacing = ui.spacing().item_spacing.x;
+    let mut widths: Vec<f32> = Vec::with_capacity(ids.len());
+    for (index, id) in ids.iter().enumerate() {
+        let width = match cx.tab.columns.get(*id) {
+            Some(width) => *width,
+            None if *id == "name" => 0.0,
+            None => {
+                let (left, right) = text_insets(ui, index, ids.len());
+                (left + usual_width(ui, cx, id, extra) + right).ceil()
+            }
+        };
+        widths.push(width.max(COLUMN_MIN));
     }
+    let name = ids.iter().position(|id| *id == "name");
+    let Some(name) = name.filter(|_| !cx.tab.columns.contains_key("name")) else {
+        return (widths, COLUMN_MIN);
+    };
+    let others: f32 = widths.iter().sum::<f32>() - widths[name];
+    widths[name] = (available - others - ids.len() as f32 * spacing).max(COLUMN_MIN);
+    let last = widths.last().copied().unwrap_or(COLUMN_MIN);
+    (
+        widths,
+        if name + 1 == ids.len() {
+            COLUMN_MIN
+        } else {
+            last
+        },
+    )
 }
 
-/// The ids of the details list's columns in display order.
-fn column_ids(extra: &[ColumnDef]) -> Vec<&'static str> {
-    let mut ids = vec![
-        column_key(Column::Name),
-        column_key(Column::Size),
-        column_key(Column::Type),
-        column_key(Column::Modified),
-    ];
-    ids.extend(extra.iter().map(|def| def.id.0));
-    ids
+/// The width of the longest date, and what it was measured for: a date
+/// format writes a date in many forms, which are measured again when the
+/// format, the language or the font size changes, not every frame.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DateWidth {
+    format: model::DateFormat,
+    language: String,
+    font_size: f32,
+    width: f32,
 }
 
-/// The default width of a column: Name's is what the others leave of
-/// `available`, never under [`COLUMN_MIN`].
-fn default_width(id: &str, ids: &[&str], available: f32, spacing: f32) -> f32 {
-    match id {
-        "name" => {
-            let others: f32 = ids
-                .iter()
-                .filter(|other| **other != "name")
-                .map(|other| default_width(other, ids, available, spacing))
-                .sum();
-            (available - others - ids.len() as f32 * spacing).max(COLUMN_MIN)
-        }
-        "size" => SIZE_WIDTH,
-        "type" => TYPE_WIDTH,
-        "modified" => MODIFIED_WIDTH,
-        _ => EXTRA_WIDTH,
-    }
-}
-
-/// The widths the table lays the columns out with: the tab's where the
-/// user set one, the default otherwise, none under [`COLUMN_MIN`].
-fn column_widths(tab: &Tab, ids: &[&str], available: f32, spacing: f32) -> Vec<f32> {
-    ids.iter()
-        .map(|id| {
-            tab.columns
-                .get(*id)
-                .copied()
-                .unwrap_or_else(|| default_width(id, ids, available, spacing))
-                .max(COLUMN_MIN)
+/// How wide the text of the column `id` usually is (SPEC.md *Widths*): the
+/// longest size Rick writes, *Folder*, the longest date of the format in
+/// use, and never less than the column's title with the sort glyph.
+fn usual_width(ui: &egui::Ui, cx: &mut PaneCx<'_>, id: &str, extra: &[ColumnDef]) -> f32 {
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    // A digit is as wide as the widest one: no value is wider than its
+    // form.
+    let digit = ('0'..='9')
+        .max_by(|a, b| {
+            let width = |c: &char| ui.fonts_mut(|f| f.glyph_width(&body, *c));
+            width(a).total_cmp(&width(b))
         })
-        .collect()
+        .unwrap_or('0');
+    let form = |text: String| -> f32 {
+        let text = text.replace(|c: char| c.is_ascii_digit(), digit.encode_utf8(&mut [0; 4]));
+        text_width(ui, &text, &body)
+    };
+    let content = match id {
+        "size" => format::longest_sizes().map(form).fold(0.0, f32::max),
+        "type" => form(format::type_label(model::FOLDER_TYPE.to_owned())),
+        "modified" | "created" | "accessed" => {
+            let format = cx.app.model().settings.date_format;
+            let language = ext::i18n::language();
+            let known = cx.tab_ui.date_width.as_ref().filter(|known| {
+                known.format == format
+                    && known.language == language
+                    && known.font_size.total_cmp(&body.size).is_eq()
+            });
+            if let Some(known) = known {
+                known.width
+            } else {
+                let forms = format::date_forms(cx.now, format);
+                let width = forms.into_iter().map(form).fold(0.0, f32::max);
+                cx.tab_ui.date_width = Some(DateWidth {
+                    format,
+                    language,
+                    font_size: body.size,
+                    width,
+                });
+                width
+            }
+        }
+        _ => EXTRA_WIDTH,
+    };
+    content.max(title_width(ui, id, extra))
+}
+
+/// The width of `text` on one line.
+fn text_width(ui: &egui::Ui, text: &str, font: &egui::FontId) -> f32 {
+    let layout = |f: &mut egui::epaint::text::FontsView<'_>| {
+        f.layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::WHITE)
+    };
+    ui.fonts_mut(layout).size().x
+}
+
+/// The width of a column's title with the sort glyph after it.
+fn title_width(ui: &egui::Ui, id: &str, extra: &[ColumnDef]) -> f32 {
+    let title = format!("{} {}", columns::title(id, extra), crate::icons::SORT_ASC);
+    text_width(ui, &title, &egui::FontId::proportional(TEXT_SECONDARY))
 }
 
 /// The boundaries between the columns (SPEC.md *File list*): a 1 px
-/// divider across the header band that always shows, in `border/default`,
-/// so that the place to grab is seen; its hit zone is about 6 px wide, and
+/// divider in `border/default` across the header band while the pointer is
+/// over it, so that the place to grab is seen; its hit zone is about 6 px
+/// wide, and
 /// under the pointer or dragged the divider is `border/strong` with the
 /// column-resize cursor. Dragging it resizes the column before it, a
 /// double-click fits that column to its content, and no column gets
-/// narrower than [`COLUMN_MIN`]. A change goes to the model as the tab's
+/// narrower than [`COLUMN_MIN`], the last one, which takes what the others
+/// leave, included. A change goes to the model as the tab's
 /// widths, every column's, so the last one takes what is left from then
 /// on. `edges` are the header cells' right edges; the last, the table's
-/// edge, has no boundary.
+/// edge, has no boundary. Returns what the pointer does to all of them, for
+/// the header's menu.
 #[allow(clippy::too_many_arguments)]
 fn column_boundaries(
     ui: &mut egui::Ui,
@@ -1288,11 +1672,22 @@ fn column_boundaries(
     ids: &[&str],
     widths: &[f32],
     extra: &[ColumnDef],
-) {
+) -> Option<egui::Response> {
     let half_gap = ui.spacing().item_spacing.x / 2.0;
     let scheme = theme::scheme(ui);
     cx.tab_ui.column_boundaries.clear();
+    // What the last column can still give, with the room `column_widths`
+    // counts after it.
+    let last_left = edges
+        .iter()
+        .rev()
+        .nth(1)
+        .map_or(band.left(), |x| x + 2.0 * half_gap);
+    let slack = (band.right() - last_left - 2.0 * half_gap - COLUMN_MIN).max(0.0);
     let mut changed: Option<BTreeMap<String, f32>> = None;
+    let mut all: Option<egui::Response> = None;
+    let over = ui.rect_contains_pointer(band);
+    let mut dividers = Vec::new();
     for (i, right) in edges.iter().enumerate().take(edges.len().saturating_sub(1)) {
         let x = right + half_gap;
         cx.tab_ui.column_boundaries.push(x);
@@ -1303,26 +1698,28 @@ fn column_boundaries(
         let response = ui.interact(
             hit,
             egui::Id::new(("column-boundary", cx.tab_id, i)),
-            Sense::click_and_drag(),
+            Sense::CLICK | Sense::DRAG,
         );
         let grabbed = response.hovered() || response.dragged();
+        all = Some(match all {
+            Some(others) => others.union(response.clone()),
+            None => response.clone(),
+        });
         if grabbed {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
         }
-        let colour = if grabbed {
-            scheme.border_strong
-        } else {
-            scheme.border_default
-        };
-        ui.painter().vline(
-            x.round() + 0.5,
-            band.y_range(),
-            egui::Stroke::new(1.0, colour),
-        );
+        dividers.push((x, grabbed));
         let new_width = if response.double_clicked() {
-            Some(fit_width(ui, cx, i, ids[i], extra))
+            Some(fit_width(ui, cx, ids, i, extra))
         } else if response.dragged() {
-            Some(widths[i] + response.drag_delta().x)
+            // The way to where a drag is told from a click counts too, so
+            // that the boundary stays under the pointer.
+            let delta = if response.drag_started() {
+                response.total_drag_delta().unwrap_or_default()
+            } else {
+                response.drag_delta()
+            };
+            Some(widths[i] + delta.x)
         } else {
             None
         };
@@ -1334,7 +1731,21 @@ fn column_boundaries(
                     .map(|(id, w)| ((*id).to_owned(), *w))
                     .collect()
             });
-            columns.insert(ids[i].to_owned(), width.max(COLUMN_MIN));
+            columns.insert(
+                ids[i].to_owned(),
+                width.min(widths[i] + slack).max(COLUMN_MIN),
+            );
+        }
+    }
+    if over || dividers.iter().any(|(_, grabbed)| *grabbed) {
+        for (x, grabbed) in dividers {
+            let colour = if grabbed {
+                scheme.border_strong
+            } else {
+                scheme.border_default
+            };
+            let stroke = egui::Stroke::new(1.0, colour);
+            ui.painter().vline(x.round() + 0.5, band.y_range(), stroke);
         }
     }
     if let Some(columns) = changed {
@@ -1344,84 +1755,76 @@ fn column_boundaries(
                 columns,
             }));
     }
+    all
 }
 
-/// The width that fits column `index` to its content: the widest of its
-/// title and the cells of the rows in view, with the cells' padding, the
-/// Name column's icon and inset included.
-fn fit_width(ui: &egui::Ui, cx: &PaneCx<'_>, index: usize, id: &str, extra: &[ColumnDef]) -> f32 {
+/// What the Size column says of `entry`: its size, an em dash where there
+/// is none, as in a folder nobody asked about, and an ellipsis while the
+/// folder is counted.
+fn size_text(tab: &model::Tab, entry: &Entry) -> String {
+    if tab.counting.contains(&entry.id) {
+        "\u{2026}".to_owned()
+    } else {
+        format::size(entry.size)
+    }
+}
+
+/// The width that fits the column at `index` of `ids` to its content: the
+/// widest of its title and the cells of the rows in view, with the room
+/// beside the text, and the indent, the icon and the badge before a name.
+fn fit_width(
+    ui: &egui::Ui,
+    cx: &PaneCx<'_>,
+    ids: &[&str],
+    index: usize,
+    extra: &[ColumnDef],
+) -> f32 {
+    let id = ids[index];
     let body = egui::TextStyle::Body.resolve(ui.style());
-    let small = egui::FontId::proportional(TEXT_SECONDARY);
     let spacing = ui.spacing().item_spacing.x;
-    let pad = 2.0 * ui.spacing().button_padding.x;
-    let measure = |text: &str, font: &egui::FontId| {
-        ui.fonts_mut(|f| {
-            f.layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::WHITE)
-                .size()
-                .x
-        })
-    };
-    let title = match index {
-        0 => t!("list-column-name"),
-        1 => t!("list-column-size"),
-        2 => t!("list-column-type"),
-        3 => t!("list-column-modified"),
-        _ => extra.get(index - 4).map_or_default(|d| d.label.get()),
-    };
-    let mut widest =
-        measure(&title, &small) + pad + spacing + measure(crate::icons::SORT_ASC, &small);
-    let show_extensions = cx.app.model().settings.show_extensions;
-    let first = (cx.tab_ui.scroll_offset / row_height(ui).max(1.0)) as usize;
-    for entry in cx
+    let measure = |text: &str| text_width(ui, text, &body);
+    let mut widest = title_width(ui, id, extra);
+    let settings = &cx.app.model().settings;
+    let first = (cx.tab_ui.scroll_offset / theme::metrics(ui.ctx()).row_height) as usize;
+    let first = cx
         .tab
-        .rows()
-        .skip(first)
-        .take(cx.tab_ui.visible_rows.max(1))
-    {
+        .grouping()
+        .map_or(first, |g| g.rows_on(0..first.min(g.lines())).end);
+    let shown = cx.tab.rows().enumerate().skip(first);
+    for (row, entry) in shown.take(cx.tab_ui.visible_rows.max(1)) {
+        let decoration = cx.tab.decorations.get(&entry.id);
         let width = match id {
             "name" => {
-                NAME_INSET
-                    + measure(icon(entry), &body)
-                    + spacing
-                    + measure(&shown_name(cx.tab, entry, show_extensions), &body)
+                let indent = if cx.tab.view == ViewMode::Tree {
+                    f32::from(cx.tab.depth(row)) * TREE_INDENT + CHEVRON + spacing
+                } else {
+                    0.0
+                };
+                let badge = decoration
+                    .and_then(|d| d.badge)
+                    .map_or(0.0, |badge| measure(badge.glyph) + spacing);
+                let name = shown_name(cx.tab, entry, settings.show_extensions);
+                indent + measure(icon(entry)) + spacing + badge + measure(&name)
             }
-            "size" => measure(&format::size(entry.size), &body),
-            "type" => measure(&model::type_of(entry), &body),
-            "modified" => measure(
-                &format::date(entry.modified, cx.now, cx.app.model().settings.date_format).0,
-                &body,
-            ),
-            _ => cx
-                .tab
-                .decorations
-                .get(&entry.id)
+            "size" => measure(&size_text(cx.tab, entry)),
+            "type" => measure(&format::type_text(entry)),
+            "modified" | "created" | "accessed" => {
+                let time = date_of(entry, id);
+                measure(&format::date(time, cx.now, settings.date_format).0)
+            }
+            _ => decoration
                 .and_then(|d| d.cells.iter().find(|(c, _)| c.0 == id))
                 .map_or(0.0, |(_, value)| match value {
-                    CellValue::Text(text) => measure(text, &body),
-                    CellValue::Number(n) => measure(&n.to_string(), &body),
+                    CellValue::Text(text) => measure(text),
+                    CellValue::Number(n) => measure(&n.to_string()),
                     CellValue::Pending => 0.0,
                 }),
         };
-        widest = widest.max(width + pad);
+        widest = widest.max(width);
     }
-    widest.max(COLUMN_MIN)
-}
-
-/// A column title in 12 px `text/secondary` with the sort glyph after the
-/// sorted column's; `true` when clicked.
-fn sort_header(ui: &mut egui::Ui, label: &str, column: Column, sort: model::Sort) -> bool {
-    let marker = if sort.by == column {
-        match sort.dir {
-            SortDir::Ascending => crate::icons::SORT_ASC,
-            SortDir::Descending => crate::icons::SORT_DESC,
-        }
-    } else {
-        ""
-    };
-    let text = egui::RichText::new(format!("{label} {marker}").trim_end().to_owned())
-        .size(TEXT_SECONDARY)
-        .color(theme::scheme(ui).text_secondary);
-    ui.add(egui::Button::new(text).frame(false)).clicked()
+    let (left, right) = text_insets(ui, index, ids.len());
+    // A point to spare, so that rounding cuts nothing.
+    (left + widest + right).ceil().max(COLUMN_MIN) + 1.0
 }
 
 /// The List view's grid in a frame: how the entries, one sequence in the
@@ -1537,7 +1940,7 @@ fn average_name_width(ui: &egui::Ui, cx: &mut PaneCx<'_>, font: &egui::FontId) -
 /// filled top to bottom and then continued in the next column to the
 /// right. Every column has the one width [`list_column_width`] gives, the
 /// pane scrolls sideways and never up or down, and a name longer than its
-/// column ends in an ellipsis and is shown whole on hover.
+/// column loses its middle and is shown whole on hover.
 #[allow(clippy::too_many_lines)]
 pub fn list(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
     let scheme = theme::scheme(ui);
@@ -1568,7 +1971,7 @@ pub fn list(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
     }
     let scroll_to = cx.tab_ui.scroll_to.take();
     let focused = cx.focused;
-    let cursor = cx.tab_ui.cursor;
+    let cursor = cx.tab_ui.cursor.filter(|_| cx.tab_ui.keyboard);
     let text_colour = ui.visuals().text_color();
     let mut clicked: Vec<(usize, egui::Response)> = Vec::new();
     let mut drawn: Vec<(usize, egui::Rect)> = Vec::new();
@@ -1616,7 +2019,7 @@ pub fn list(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
             let response = ui.interact(
                 rect,
                 ui.id().with(("list-row", id)),
-                Sense::click_and_drag(),
+                Sense::CLICK | Sense::DRAG,
             );
             response.widget_info(|| {
                 egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, name.as_str())
@@ -1636,13 +2039,16 @@ pub fn list(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
                 },
             );
             let colour = selection_text.unwrap_or(text_colour);
+            let glyph = icon(entry);
+            let outline = selection_text.unwrap_or(scheme.icon_default);
+            let (icon_font, icon_colour) = crate::icons::content(glyph, LIST_ICON, scheme, outline);
             let mut x = rect.left() + LIST_ROW_LEFT;
             painter.text(
                 egui::pos2(x + LIST_ICON / 2.0, rect.center().y),
                 egui::Align2::CENTER_CENTER,
-                icon(entry),
-                egui::FontId::proportional(LIST_ICON),
-                colour,
+                glyph,
+                icon_font,
+                icon_colour,
             );
             x += LIST_ICON + LIST_GAP;
             if let Some(badge) = decoration.and_then(|d| d.badge) {
@@ -1673,22 +2079,17 @@ pub fn list(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
                     .as_mut()
                     .map(|edit| editor(ui, edit, field, true, &|name| name_taken(tab, name)));
             } else {
-                // The name on one line, cut with an ellipsis where the
-                // column ends, and whole in the tooltip then.
+                // The name on one line, its middle cut where it is longer
+                // than the column, and whole in the tooltip then.
                 let tint = decoration.and_then(|d| d.tint).map(color);
-                let mut job = egui::text::LayoutJob::simple_singleline(
-                    name.clone(),
-                    font.clone(),
+                let (galley, cut) = widgets::elided_in_middle(
+                    ui,
+                    &name,
+                    has_extension(entry, show_extensions),
+                    &font,
                     selection_text.or(tint).unwrap_or(colour),
+                    name_rect.width(),
                 );
-                job.wrap = egui::text::TextWrapping {
-                    max_width: name_rect.width(),
-                    max_rows: 1,
-                    break_anywhere: true,
-                    overflow_character: Some('…'),
-                };
-                let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-                let cut = galley.elided;
                 ui.painter().galley(
                     egui::pos2(
                         name_rect.left(),
@@ -1702,16 +2103,32 @@ pub fn list(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
                 }
             }
             drawn.push((index, rect));
+            menu_of_row(
+                &mut cx.tab_ui.menu,
+                cx.tab.row(index).map(|e| e.id),
+                &response,
+            );
             if interacted(&response) {
                 clicked.push((index, response));
             }
         }
     });
     cx.tab_ui.scroll_offset = out.state.offset.x;
+    cx.tab_ui.arrangement = Some(Arrangement {
+        viewport: out.inner_rect,
+        offset: out.state.offset,
+        content: out.content_size,
+        count,
+        order: Order::Columns {
+            rows,
+            cell: egui::vec2(column_width, row_height),
+            start: egui::vec2(LIST_LEFT, LIST_TOP),
+        },
+    });
     if let Some(outcome) = edit_outcome {
         finish_edit(cx, outcome);
     }
-    zones_for(ui, cx, &drawn);
+    zones_for(ui, cx, &drawn, 0.0);
     for (index, response) in clicked {
         drag_start(cx, index, &response);
         interact(ui, cx, index, &response);
@@ -1756,11 +2173,11 @@ fn interact(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, index: usize, response: &egu
             cx.tab_ui.cursor = Some(id);
         } else if modifiers.shift {
             let anchor = cx.tab_ui.anchor.or(cx.tab_ui.cursor);
-            let anchor_index = anchor.and_then(|a| cx.tab.listing.rows().position(|e| e.id == a));
+            // The rows as the view shows them: Tree view's expanded
+            // children count.
+            let anchor_index = anchor.and_then(|a| cx.tab.rows().position(|e| e.id == a));
             let range = anchor_index.map_or(index..=index, |a| a.min(index)..=a.max(index));
-            let ids = range
-                .filter_map(|i| cx.tab.listing.row(i).map(|e| e.id))
-                .collect();
+            let ids = range.filter_map(|i| cx.tab.row(i).map(|e| e.id)).collect();
             cx.requests.push(Request::Command(app::Command::Select {
                 pane: cx.pane,
                 change: SelectionChange::Set(ids),
@@ -1793,8 +2210,12 @@ fn interact(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, index: usize, response: &egu
     if !cx.focused {
         cx.requests.push(Request::FocusPane(cx.pane));
     }
-    let action_ctx = menus::context_for(cx, if selected { None } else { Some(entry.clone()) });
-    menus::context_popup(response).show(|ui| menus::context_menu(ui, cx, &action_ctx, Some(entry)));
+    if response.secondary_clicked() {
+        cx.tab_ui.menu_ctx = None;
+    }
+    menus::context_popup(response).show(|ui| {
+        menus::context_menu(ui, cx, Some(entry));
+    });
 }
 
 #[cfg(test)]

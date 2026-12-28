@@ -2,7 +2,12 @@
 //! system's UI font for everything that is not code and its monospace font
 //! for hashes, paths and code, ahead of egui's bundled fonts, which stay as
 //! the fallback for glyphs the system fonts lack and for a system that
-//! names none; and the Phosphor icon fonts.
+//! names none; and the Phosphor icon fonts. The scripts none of them has get
+//! their fonts when a text needs them (`fallback`).
+//!
+//! The medium weight of the UI font is a family of its own ([`medium`]): the
+//! system's file for it, or a variable UI font set to it. Where the UI font
+//! has no medium weight the family is the regular one, never another font.
 //!
 //! egui looks a character up font by font in a family's order and takes
 //! the first font that maps it. Two things follow. A system font file is
@@ -16,9 +21,10 @@
 //! typing an icon's name) are moved out of reach in Rick's copy of it
 //! ([`icon_font`]).
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
-use egui::{FontData, FontDefinitions, FontFamily};
+use egui::epaint::text::{FontTweak, VariationCoords};
+use egui::{FontData, FontDefinitions, FontFamily, FontId};
 use platform::{FontFile, Fonts};
 
 use crate::icons;
@@ -27,27 +33,50 @@ use crate::icons;
 pub const SYSTEM_UI: &str = "system-ui";
 /// The name the system's monospace font is registered under.
 pub const SYSTEM_MONO: &str = "system-mono";
+/// The name the medium weight of the UI font is registered under, as a font
+/// and as a family of its own.
+pub const MEDIUM: &str = "system-ui-medium";
 /// The name the Phosphor regular weight is registered under, as a font and
 /// as a family of its own.
 pub const PHOSPHOR: &str = "phosphor";
 
 /// Installs the fonts on a context: the icons first, the system fonts where
 /// they parse, egui's bundled fonts after them. Call it once per context.
-pub fn install(ctx: &egui::Context, system: &Fonts) {
+pub fn install(ctx: &egui::Context, system: Fonts) {
     ctx.set_fonts(definitions(system));
+}
+
+/// The UI font in medium weight (specs/gui-look.md *Typography*) at `size`.
+#[must_use]
+pub fn medium(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(MEDIUM.into()))
+}
+
+/// For a test that draws on a context of its own: whether that context has
+/// the fonts of [`install`]. The first time it installs them, and they are
+/// there from the next frame on.
+#[cfg(test)]
+pub(crate) fn installed(ctx: &egui::Context) -> bool {
+    let medium = FontFamily::Name(MEDIUM.into());
+    let there = ctx.fonts(|fonts| fonts.definitions().families.contains_key(&medium));
+    if !there {
+        install(ctx, Fonts::default());
+    }
+    there
 }
 
 /// The font definitions [`install`] sets.
 #[must_use]
-pub fn definitions(system: &Fonts) -> FontDefinitions {
+pub fn definitions(system: Fonts) -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     for (file, name, family) in [
-        (&system.ui, SYSTEM_UI, FontFamily::Proportional),
-        (&system.mono, SYSTEM_MONO, FontFamily::Monospace),
+        (system.ui, SYSTEM_UI, FontFamily::Proportional),
+        (system.mono, SYSTEM_MONO, FontFamily::Monospace),
     ] {
         let Some(file) = file else {
             continue;
         };
+        let (named, index) = (file.family.clone(), file.index);
         match data_of(file) {
             Some(data) => {
                 fonts.font_data.insert(name.to_owned(), Arc::new(data));
@@ -56,21 +85,35 @@ pub fn definitions(system: &Fonts) -> FontDefinitions {
                     .entry(family)
                     .or_default()
                     .insert(0, name.to_owned());
-                tracing::debug!(family = %file.family, index = file.index, "system font");
+                tracing::debug!(family = %named, index, "system font");
             }
             None => {
                 tracing::warn!(
-                    family = %file.family,
+                    family = %named,
                     "the system font did not parse; the bundled font stays"
                 );
             }
         }
     }
+    // The medium weight goes before the regular one, whose place it takes
+    // where there is none.
+    let mut family = fonts.families[&FontFamily::Proportional].clone();
+    if let Some(data) = medium_of(fonts.font_data.get(SYSTEM_UI), system.medium) {
+        fonts.font_data.insert(MEDIUM.to_owned(), Arc::new(data));
+        family.insert(0, MEDIUM.to_owned());
+    }
+    fonts
+        .families
+        .insert(FontFamily::Name(MEDIUM.into()), family);
     let icon = icon_font(egui_phosphor::Variant::Regular.font_bytes());
     fonts
         .font_data
         .insert(PHOSPHOR.to_owned(), Arc::new(FontData::from_owned(icon)));
-    for family in [FontFamily::Proportional, FontFamily::Monospace] {
+    for family in [
+        FontFamily::Proportional,
+        FontFamily::Monospace,
+        FontFamily::Name(MEDIUM.into()),
+    ] {
         fonts
             .families
             .entry(family)
@@ -87,17 +130,81 @@ pub fn definitions(system: &Fonts) -> FontDefinitions {
         icons::FILL_FAMILY,
         egui_phosphor::Variant::Fill.font_bytes(),
     );
+    // Both weights have the same code points, and the regular one leads the
+    // proportional fonts the family is made from: the fill weight has to
+    // come before it.
+    if let Some(keys) = fonts
+        .families
+        .get_mut(&FontFamily::Name(icons::FILL_FAMILY.into()))
+    {
+        keys.retain(|key| key != icons::FILL_FAMILY);
+        keys.insert(0, icons::FILL_FAMILY.to_owned());
+    }
     fonts
 }
 
 /// A font file as egui takes it, once it parses as a font.
-fn data_of(file: &FontFile) -> Option<FontData> {
+fn data_of(file: FontFile) -> Option<FontData> {
     ab_glyph::FontRef::try_from_slice_and_index(&file.bytes, file.index).ok()?;
     Some(FontData {
         index: file.index,
-        ..FontData::from_owned(file.bytes.clone())
+        tweak: tweak_of(&file),
+        ..FontData::from_static(kept(file.bytes))
     })
 }
+
+/// The bytes for as long as Rick runs, which is how long it uses them. egui
+/// copies a font that is not there for good for every weight of it and once
+/// more for itself, and San Francisco has eight megabytes. The same bytes
+/// are kept once, however many windows or tests ask for them.
+fn kept(bytes: Vec<u8>) -> &'static [u8] {
+    static KEPT: Mutex<Vec<&'static [u8]>> = Mutex::new(Vec::new());
+    let mut all = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(kept) = all.iter().find(|kept| **kept == bytes) {
+        return kept;
+    }
+    let kept: &'static [u8] = bytes.leak();
+    all.push(kept);
+    kept
+}
+
+/// How egui draws the font: without hinting where the system has none. It
+/// would not look like the system's own text there, and it is slow: for a
+/// font without instructions of its own, as San Francisco is, the whole
+/// file is looked through again at every change of the size, which was most
+/// of a start on macOS.
+pub(crate) fn tweak_of(file: &FontFile) -> FontTweak {
+    FontTweak {
+        hinting: (!file.hinted).then_some(false),
+        ..FontTweak::default()
+    }
+}
+
+/// The medium weight of the system's UI font `ui`: its own file, or the UI
+/// font itself where that is a variable one. Nothing where the UI font did
+/// not parse: the text beside it is then in the bundled font.
+fn medium_of(ui: Option<&Arc<FontData>>, file: Option<FontFile>) -> Option<FontData> {
+    let ui = ui?;
+    let own = file.and_then(data_of);
+    let has_own = own.is_some();
+    let mut data = own.unwrap_or_else(|| FontData::clone(ui));
+    let weight = weight_axis(&data);
+    if let Some(range) = &weight {
+        data.tweak.coords = VariationCoords::new([(b"wght", range.clamp(MEDIUM_WEIGHT))]);
+    }
+    (has_own || weight.is_some()).then_some(data)
+}
+
+/// The weights a variable font has.
+fn weight_axis(data: &FontData) -> Option<egui::emath::Rangef> {
+    data.variation_axes()
+        .into_iter()
+        .find(|axis| axis.tag.as_ref() == b"wght")
+        .map(|axis| axis.range)
+}
+
+/// What fonts call medium.
+const MEDIUM_WEIGHT: f32 = 500.0;
 
 /// The first code point of the private-use area the icons live in.
 const PRIVATE_USE: u32 = 0xE000;
@@ -233,6 +340,7 @@ mod tests {
             family: "Test".to_owned(),
             bytes: bytes.to_vec(),
             index: 0,
+            hinted: true,
         }
     }
 
@@ -275,7 +383,7 @@ mod tests {
 
     #[test]
     fn without_system_fonts_the_icons_lead_and_the_bundled_fonts_follow() {
-        let fonts = definitions(&Fonts::default());
+        let fonts = definitions(Fonts::default());
         assert_eq!(fonts.families[&FontFamily::Proportional][0], PHOSPHOR);
         assert_eq!(fonts.families[&FontFamily::Proportional][1], "Ubuntu-Light");
         assert_eq!(fonts.families[&FontFamily::Monospace][0], PHOSPHOR);
@@ -286,11 +394,10 @@ mod tests {
                 .families
                 .contains_key(&FontFamily::Name(PHOSPHOR.into()))
         );
-        assert!(
-            fonts
-                .families
-                .contains_key(&FontFamily::Name(icons::FILL_FAMILY.into()))
-        );
+        // The regular weight has the same code points: behind it the fill
+        // weight would never be drawn.
+        let filled = &fonts.families[&FontFamily::Name(icons::FILL_FAMILY.into())];
+        assert_eq!(filled[0], icons::FILL_FAMILY);
     }
 
     #[test]
@@ -300,8 +407,9 @@ mod tests {
         let system = Fonts {
             ui: Some(file(real)),
             mono: Some(file(real)),
+            ..Fonts::default()
         };
-        let fonts = definitions(&system);
+        let fonts = definitions(system.clone());
         let after = |family: FontFamily, name: &str| {
             fonts.families[&family]
                 .iter()
@@ -320,17 +428,162 @@ mod tests {
         assert_eq!(fonts.font_data[SYSTEM_UI].index, 0);
     }
 
+    /// The families' fonts in their order: the medium weight before the
+    /// regular one, and where there is none the same as the regular family.
+    #[test]
+    fn the_medium_weight_leads_a_family_of_its_own() {
+        let medium_of =
+            |fonts: &FontDefinitions| fonts.families[&FontFamily::Name(MEDIUM.into())].clone();
+        let none = definitions(Fonts::default());
+        assert_eq!(medium_of(&none), none.families[&FontFamily::Proportional]);
+
+        let real = egui_phosphor::Variant::Fill.font_bytes();
+        let system = Fonts {
+            ui: Some(file(real)),
+            ..Fonts::default()
+        };
+        // The UI font has no file for it and no weights to choose from.
+        let none = definitions(system.clone());
+        assert_eq!(medium_of(&none), none.families[&FontFamily::Proportional]);
+        let broken = definitions(Fonts {
+            medium: Some(file(b"not a font")),
+            ..system.clone()
+        });
+        assert_eq!(medium_of(&broken), medium_of(&none));
+
+        let medium = file(egui_phosphor::Variant::Regular.font_bytes());
+        let fonts = definitions(Fonts {
+            medium: Some(medium.clone()),
+            ..system
+        });
+        assert_eq!(medium_of(&fonts)[..3], [PHOSPHOR, MEDIUM, SYSTEM_UI]);
+        assert_eq!(*fonts.font_data[MEDIUM].font, *medium.bytes);
+        assert!(!fonts.families[&FontFamily::Proportional].contains(&MEDIUM.to_owned()));
+
+        // The UI font does not parse, and the text is in the bundled font:
+        // the medium weight is not of another one.
+        let system = Fonts {
+            ui: Some(file(b"not a font")),
+            medium: Some(medium),
+            mono: None,
+        };
+        let fonts = definitions(system.clone());
+        assert_eq!(medium_of(&fonts), fonts.families[&FontFamily::Proportional]);
+    }
+
+    /// Where the system hints nothing, neither weight is hinted; the icons
+    /// and the bundled fonts, which no system names, stay as they are.
+    #[test]
+    fn a_font_the_system_does_not_hint_is_not_hinted() {
+        let bytes = with_weight_axis(egui_phosphor::Variant::Fill.font_bytes());
+        let hinting = |hinted: bool| {
+            let font = FontFile {
+                hinted,
+                ..file(&bytes)
+            };
+            let fonts = definitions(Fonts {
+                ui: Some(font.clone()),
+                medium: None,
+                mono: Some(font),
+            });
+            [SYSTEM_UI, MEDIUM, SYSTEM_MONO, PHOSPHOR, "Hack"]
+                .map(|name| fonts.font_data[name].tweak.hinting)
+        };
+        assert_eq!(hinting(true), [None; 5]);
+        let off = Some(false);
+        assert_eq!(hinting(false), [off, off, off, None, None]);
+    }
+
+    /// A system font has megabytes, and egui copies bytes it is given to
+    /// own for every font and once more for itself: the weights of a font,
+    /// and a second look at the same file, share one copy that stays.
+    #[test]
+    fn the_bytes_of_a_system_font_are_kept_once() {
+        let bytes = with_weight_axis(egui_phosphor::Variant::Fill.font_bytes());
+        let system = Fonts {
+            ui: Some(file(&bytes)),
+            ..Fonts::default()
+        };
+        let kept = |fonts: &FontDefinitions, name: &str| match fonts.font_data[name].font {
+            std::borrow::Cow::Borrowed(bytes) => bytes.as_ptr(),
+            std::borrow::Cow::Owned(_) => panic!("{name} would be copied"),
+        };
+        let (first, second) = (definitions(system.clone()), definitions(system));
+        let ui = kept(&first, SYSTEM_UI);
+        assert_eq!(ui, kept(&first, MEDIUM));
+        assert_eq!(ui, kept(&second, SYSTEM_UI));
+    }
+
+    /// A variable font has every weight in one file.
+    #[test]
+    fn a_variable_ui_font_is_set_to_the_medium_weight() {
+        let bytes = with_weight_axis(egui_phosphor::Variant::Fill.font_bytes());
+        let system = Fonts {
+            ui: Some(file(&bytes)),
+            ..Fonts::default()
+        };
+        let fonts = definitions(system.clone());
+        let coords = |name: &str| fonts.font_data[name].tweak.coords.clone();
+        assert_eq!(coords(MEDIUM), VariationCoords::new([(b"wght", 500.0)]));
+        assert_eq!(coords(SYSTEM_UI), VariationCoords::default());
+    }
+
+    /// `font` with an `fvar` table that names the weights 100 to 900.
+    fn with_weight_axis(font: &[u8]) -> Vec<u8> {
+        let mut fvar: Vec<u8> = Vec::new();
+        for value in [1u16, 0, 16, 2, 1, 20, 0, 8] {
+            fvar.extend(value.to_be_bytes());
+        }
+        fvar.extend(b"wght");
+        for value in [100u32, 400, 900] {
+            fvar.extend((value << 16).to_be_bytes());
+        }
+        fvar.extend([0, 0, 1, 0]);
+        // One more record in the directory, sorted by tag, which moves
+        // every table by its 16 bytes.
+        let tables = usize::from(be16(font, 4).unwrap_or(0));
+        let end = 12 + 16 * tables;
+        let shifted = |at: usize| be32(font, at).unwrap_or(0) + 16;
+        let mut records: Vec<Vec<u8>> = (0..tables)
+            .map(|i| {
+                let at = 12 + 16 * i;
+                let mut record = font[at..at + 16].to_vec();
+                record[8..12].copy_from_slice(&shifted(at + 8).to_be_bytes());
+                record
+            })
+            .collect();
+        let mut body = font[end..].to_vec();
+        body.resize(body.len().next_multiple_of(4), 0);
+        let mut record = b"fvar".to_vec();
+        record.extend([0; 4]);
+        record.extend(
+            u32::try_from(end + 16 + body.len())
+                .unwrap_or(0)
+                .to_be_bytes(),
+        );
+        record.extend(u32::try_from(fvar.len()).unwrap_or(0).to_be_bytes());
+        records.push(record);
+        records.sort();
+        let mut out = font[..4].to_vec();
+        out.extend(u16::try_from(tables + 1).unwrap_or(0).to_be_bytes());
+        out.extend(&font[6..12]);
+        out.extend(records.concat());
+        out.extend(body);
+        out.extend(fvar);
+        out
+    }
+
     #[test]
     fn a_file_that_does_not_parse_keeps_the_bundled_font() {
         let system = Fonts {
             ui: Some(file(b"\x00\x01\x00\x00 not a font at all")),
-            mono: None,
+            ..Fonts::default()
         };
-        let fonts = definitions(&system);
+        let fonts = definitions(system.clone());
         assert_eq!(fonts.families[&FontFamily::Proportional][1], "Ubuntu-Light");
         assert!(!fonts.font_data.contains_key(SYSTEM_UI));
         // And a context takes them without complaint.
         let ctx = egui::Context::default();
-        install(&ctx, &system);
+        install(&ctx, system);
     }
 }

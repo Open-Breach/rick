@@ -33,11 +33,14 @@ fn plugin(id: &str, name: &str, points: Points, dir: &Path) -> Plugin {
         id: id.to_owned(),
         name: name.to_owned(),
         description: String::new(),
+        icon: String::new(),
         version: "0.4.0-dev".to_owned(),
         points,
         previews: Vec::new(),
         markers: Vec::new(),
         connections: Vec::new(),
+        unknown_kinds: Vec::new(),
+        permissions: Vec::new(),
         status: PluginStatus::Loaded,
         path: dir.join(id),
         built_in: true,
@@ -81,12 +84,15 @@ fn plugins(beside: &Path, per_user: &Path) -> Vec<Plugin> {
             )
         },
         Plugin {
-            status: PluginStatus::Refused("built with another toolchain".to_owned()),
+            status: PluginStatus::Refused("Built for an older Rick".to_owned()),
             ..plugin("search-tracker", "Tracker", Points::SEARCH_INDEX, beside)
         },
         Plugin {
             built_in: false,
+            icon: String::new(),
             version: "1.0.0".to_owned(),
+            unknown_kinds: vec!["widget".to_owned(), "hologram".to_owned()],
+            permissions: Vec::new(),
             ..plugin("hello", "Hello", Points::ACTION, per_user)
         },
     ]
@@ -312,6 +318,11 @@ fn the_list_groups_the_plugins_and_the_details_show_the_chosen_one() {
     harness.get_by_label("git  ·  0.4.0-dev  ·  Action");
     harness.get_by_label("Action; Decorator");
 
+    // Contributions of a kind this Rick does not know are named
+    // (specs/plugin-boundary.md §7).
+    choose(&mut harness, "Hello");
+    harness.get_by_label("Action; widget (unknown to this Rick); hologram (unknown to this Rick)");
+
     // The refused plugin needs attention: the card gives the host's
     // reason, and Status says what stopped it.
     choose(&mut harness, "Tracker");
@@ -320,8 +331,8 @@ fn the_list_groups_the_plugins_and_the_details_show_the_chosen_one() {
         2,
         "the dot and the card"
     );
-    harness.get_by_label("Rick did not load this plugin: built with another toolchain.");
-    harness.get_by_label("built with another toolchain");
+    harness.get_by_label("Rick did not load this plugin: Built for an older Rick.");
+    harness.get_by_label("Built for an older Rick");
 
     // The switch writes the setting; until the next start the row and the
     // details say restart.
@@ -431,7 +442,33 @@ fn install_from_file_unpacks_a_package_and_remove_deletes_a_user_s_plugin() {
     harness.get_by_label("User plugin");
     harness.get_by_label("Just unpacked.");
     harness.get_by_label("Previewer  ·  fr");
-    harness.get_by_label("Installed; loads at the next start");
+    // Nobody vouches for it, so Rick asks. *Not now* leaves it where it is,
+    // and its card has the question again.
+    let asked = "Allow the plugin Fresh?";
+    let ask = |harness: &mut Harness<'_, RickUi>| {
+        step_until(harness, "nothing was asked", |h| {
+            h.query_by_label(asked).is_some()
+        });
+    };
+    ask(&mut harness);
+    click(&mut harness, "Not now");
+    step_until(&mut harness, "the question stays", |h| {
+        h.query_by_label(asked).is_none()
+    });
+    harness.get_by_label("Not allowed yet; not loaded");
+    harness.get_by_label("nothing declared");
+    harness.get_by_label(
+        "The plugin interface may still change: a later Rick may need this plugin to be built again.",
+    );
+    assert_eq!(count(&harness, "restart"), 0, "a start changes nothing");
+    harness.get_by_label("8 installed  ·  7 enabled  ·  2 need attention");
+    click(&mut harness, "Allow…");
+    ask(&mut harness);
+    click(&mut harness, "Allow");
+    step_until(&mut harness, "it is not allowed", |h| {
+        h.query_by_label("Installed; loads at the next start")
+            .is_some()
+    });
     assert_eq!(count(&harness, "restart"), 2, "the row and the details");
     harness.get_by_label("8 installed  ·  7 enabled  ·  1 needs attention");
 
@@ -594,4 +631,189 @@ fn a_file_that_is_no_package_is_reported_and_changes_nothing() {
         Some(1),
         "only the plugin that was there"
     );
+}
+
+/// Issue 391: Rick knows no plugin by its id. Each declares its icon and
+/// its provider's section, and is drawn and listed as it was when Rick
+/// chose both from the id.
+#[test]
+fn every_plugin_declares_the_icon_and_the_section_it_had() {
+    use ui_egui::icons;
+    let expected = |name: &str| match name {
+        "ext-preview-pdf" => icons::FILE_PDF,
+        "ext-preview-office" => icons::FILE_DOC,
+        "ext-preview-sheet" => icons::FILE_XLS,
+        "ext-preview-font" => icons::TEXT_CASE,
+        "ext-preview-ebook" => icons::named("BOOK"),
+        "ext-preview-data" => icons::named("HARD_DRIVES"),
+        "ext-preview-3d" => icons::CUBE,
+        "ext-preview-raw" => icons::CAMERA,
+        "ext-action-terminal" => icons::TERMINAL,
+        "ext-ssh" => icons::NETWORK,
+        "ext-preview-archive" | "ext-vfs-archive" | "ext-action-compress" => icons::ARCHIVE,
+        "ext-git" | "ext-svn" => icons::BRANCH,
+        "ext-action-rename" => icons::RENAME,
+        "ext-action-compare" => icons::COMPARE,
+        "ext-installer" => icons::INSTALL,
+        "ext-vfs-trash" => icons::TRASH,
+        "ext-vfs-azure" | "ext-vfs-s3" | "ext-vfs-gcs" => icons::CLOUD,
+        name if name.starts_with("ext-search-") => icons::SEARCH,
+        "ext-preview-image" | "ext-preview-icons" | "ext-preview-psd" | "ext-preview-heic" => {
+            icons::PREVIEW
+        }
+        "ext-preview-media" => icons::FILM,
+        "ext-preview-hex" | "ext-preview-code" => icons::CODE,
+        "ext-preview-text" | "ext-preview-markup" | "ext-preview-mail" | "ext-preview-notebook" => {
+            icons::DOCUMENT
+        }
+        "ext-zfs" => icons::PLUGIN,
+        other => panic!("{other} is new: say here which icon it declares"),
+    };
+    let mut sections = Vec::new();
+    for (name, extension) in tests::readme::extensions() {
+        let manifest = extension.manifest();
+        assert_eq!(icons::declared(manifest.icon), expected(name), "{name}");
+        for kind in manifest.connections {
+            sections.push((kind.provider.0, kind.section.name()));
+        }
+    }
+    sections.sort_unstable();
+    assert_eq!(
+        sections,
+        [
+            ("azure", "cloud"),
+            ("gcs", "cloud"),
+            ("s3", "cloud"),
+            ("ssh", "network"),
+        ]
+    );
+}
+
+/// An action's looks as its extension declares them: its icon, its place in
+/// the context menu, and its submenu with that one's icon.
+type Looks = (
+    Option<&'static str>,
+    Option<ext::MenuPlace>,
+    Option<(String, Option<&'static str>)>,
+);
+
+/// Issue 391, items 3 and 7: Rick gave the plugins' actions their icons,
+/// their places in the context menu and their submenus' icons by id and by
+/// name. The plugins declare them now, and each has what it had.
+#[test]
+fn every_action_declares_the_look_and_the_place_it_had() {
+    use ext::{ActionGroup, ActionRole, MenuPlace};
+    use ui_egui::icons;
+    let expected = |id: &str| -> Looks {
+        let icon = match id {
+            "terminal.console" => Some(icons::TERMINAL),
+            "compare.compare" => Some(icons::COMPARE),
+            "rename.bulk" => Some(icons::RENAME),
+            "installer.install" => Some(icons::INSTALL),
+            "installer.run" => Some(icons::PLAY),
+            _ => None,
+        };
+        let place = match id {
+            "terminal.console" => Some(MenuPlace::Folder),
+            "compare.compare" => Some(MenuPlace::Open),
+            "rename.bulk" => Some(MenuPlace::Change),
+            _ => None,
+        };
+        let submenu = match id.split('.').next().unwrap_or_default() {
+            "git" => Some(("Git", Some(icons::BRANCH))),
+            "svn" => Some(("SVN", Some(icons::BRANCH))),
+            "compress" => Some(("Compress", Some(icons::ARCHIVE))),
+            "installer" => Some(("Installer", Some(icons::INSTALL))),
+            "trash" => Some(("Trash", Some(icons::TRASH))),
+            "ssh" => Some(("SSH", None)),
+            "zfs" => Some(("ZFS", None)),
+            "terminal" | "compare" | "rename" => None,
+            other => panic!("{other} is new: say here how its actions look"),
+        };
+        (
+            icon,
+            place,
+            submenu.map(|(name, icon)| (name.to_owned(), icon)),
+        )
+    };
+    // English, whatever another test has the process speak meanwhile.
+    let english: String = tests::readme::extensions()
+        .iter()
+        .filter_map(|(name, _)| {
+            let file = format!("{}/../{name}/locales/en.ftl", env!("CARGO_MANIFEST_DIR"));
+            std::fs::read_to_string(file).ok()
+        })
+        .collect();
+    let text = |key: ext::Text| {
+        english
+            .lines()
+            .find_map(|line| line.strip_prefix(key.key())?.strip_prefix(" = "))
+            .unwrap_or_else(|| panic!("no English for {key:?}"))
+            .to_owned()
+    };
+    let mut seen = 0;
+    for (name, extension) in tests::readme::extensions() {
+        let mut registry = ext::Registry::with_host(platform::lend(Arc::new(
+            platform::Fake::new().unwrap_or_else(|e| panic!("{e}")),
+        )));
+        registry
+            .load(extension.as_ref())
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        for action in registry.actions() {
+            let submenu = match action.group() {
+                ActionGroup::Core => None,
+                ActionGroup::Extension { label, icon } => Some((text(label), icons::in_menu(icon))),
+            };
+            let looks = (icons::in_menu(action.icon()), action.menu_place(), submenu);
+            assert_eq!(looks, expected(action.id().0), "{}", action.id().0);
+            // What Rick handed over by these four ids (issue 391, item 3).
+            let role = match action.id().0 {
+                "rename.bulk" => Some(ActionRole::RenameSeveral),
+                "terminal.console" => Some(ActionRole::Console),
+                "installer.run" => Some(ActionRole::Run),
+                "trash.restore_items" => Some(ActionRole::Restore),
+                _ => None,
+            };
+            assert_eq!(action.role(), role, "{}", action.id().0);
+            text(action.label());
+            seen += 1;
+        }
+    }
+    assert!(seen > 40, "only {seen} actions looked at");
+}
+
+/// A plugin's name and description are in the language in use, in the
+/// list, the details and the shortcuts; English is the manifest's own.
+#[test]
+fn a_plugin_is_named_in_the_language_in_use() {
+    // The language is one for the whole process.
+    if !tests::alone("extensions::a_plugin_is_named_in_the_language_in_use") {
+        return;
+    }
+    let Setup {
+        mut harness,
+        scratch: _scratch,
+        ..
+    } = setup();
+    let english = (
+        "en",
+        "Azure Blob",
+        "Browse Azure Blob Storage",
+        "Office preview",
+    );
+    let german = ("de", "PDF-Vorschau", "Zeigt PDF-Dateien", "Office-Vorschau");
+    for (language, name, described, off) in [english, german, english] {
+        harness.state_mut().app_mut().handle(
+            app::Command::Settings(model::SettingsChange::Language(Some(language.to_owned()))),
+            &mut Vec::new(),
+        );
+        steps(&mut harness);
+        choose(&mut harness, name);
+        assert!(
+            harness.query_by_label_contains(described).is_some(),
+            "{described}"
+        );
+        // So is one that is not loaded.
+        assert!(harness.query_by_label(off).is_some());
+    }
 }

@@ -10,7 +10,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
@@ -334,7 +334,8 @@ fn cloud() -> (Arc<MemProvider>, Arc<dyn Extension>) {
     s3.dir("/bucket-a");
     s3.dir("/bucket-b");
     s3.file("/bucket-a/report.pdf", b"pdf");
-    let ext: Arc<dyn Extension> = Arc::new(MemExtension::new(Arc::clone(&s3)));
+    let ext: Arc<dyn Extension> =
+        Arc::new(MemExtension::new(Arc::clone(&s3)).in_section(ext::ConnectionSection::Cloud));
     (s3, ext)
 }
 
@@ -367,24 +368,20 @@ fn the_panel_shows_places_then_the_sections_and_cloud_only_with_a_cloud_provider
     for title in &places {
         assert_eq!(panel_rects(&harness, title).len(), 1, "{title}");
     }
-    // Then the two sections; Cloud is absent without a cloud provider, and
-    // so are 0.1's Pinned and Tree.
+    // Then This Machine and *Connect…*; Network and Cloud are absent with
+    // nothing in them, and so are 0.1's Pinned and Tree.
     assert_eq!(
         ui_egui::side_panel::sections_shown(harness.state().app()),
-        [Section::Machine, Section::Network]
+        [Section::Machine]
     );
-    let machine = panel_row(&harness, "This Machine");
-    let network = panel_row(&harness, "Network");
-    assert!(
-        panel_rects(&harness, "Cloud").is_empty(),
-        "no cloud provider"
-    );
-    for gone in ["Pinned", "Tree"] {
+    let machine = panel_row(&harness, "This machine");
+    let connect = panel_row(&harness, "Connect…");
+    for gone in ["Network", "Cloud", "Pinned", "Tree"] {
         assert!(panel_rects(&harness, gone).is_empty(), "{gone} is gone");
     }
     let last_place = panel_row(&harness, "Trash");
     assert!(
-        last_place.y < machine.y && machine.y < network.y,
+        last_place.y < machine.y && machine.y < connect.y,
         "top to bottom"
     );
     assert!(
@@ -394,19 +391,20 @@ fn the_panel_shows_places_then_the_sections_and_cloud_only_with_a_cloud_provider
         "nothing is announced"
     );
 
-    // With a cloud provider mounted the Cloud section shows its rows.
+    // With a cloud provider mounted the Cloud section shows its rows, over
+    // *Connect…*.
     let (_s3, ext) = cloud();
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
     let mut harness = harness_with(dir.path(), &fake.config_dir(), fake, vec![ext]);
-    assert_eq!(
-        ui_egui::side_panel::sections_shown(harness.state().app()),
-        [Section::Machine, Section::Network, Section::Cloud]
-    );
     assert!(step_until(&mut harness, Duration::from_secs(5), |h| {
         h.state().app().model().cloud.len() == 2
     }));
+    assert_eq!(
+        ui_egui::side_panel::sections_shown(harness.state().app()),
+        [Section::Machine, Section::Cloud]
+    );
     let cloud_header = panel_row(&harness, "Cloud");
-    assert!(cloud_header.y > network.y);
+    assert!(cloud_header.y < panel_row(&harness, "Connect…").y);
     let bucket = panel_row(&harness, "bucket-a");
     click_at(&mut harness, bucket, egui::PointerButton::Primary);
     settle(&mut harness);
@@ -426,16 +424,16 @@ fn the_panel_shows_places_then_the_sections_and_cloud_only_with_a_cloud_provider
 fn mod_b_hides_and_shows_the_panel() {
     let dir = tree();
     let (mut harness, _fake) = harness(dir.path());
-    panel_row(&harness, "This Machine");
+    panel_row(&harness, "This machine");
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::B);
     harness.step();
     harness.step();
-    assert!(harness.query_by_label("This Machine").is_none(), "hidden");
+    assert!(harness.query_by_label("This machine").is_none(), "hidden");
     session_contains(&mut harness, "visible = false");
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::B);
     harness.step();
     harness.step();
-    panel_row(&harness, "This Machine");
+    panel_row(&harness, "This machine");
     session_contains(&mut harness, "visible = true");
 }
 
@@ -519,7 +517,7 @@ fn middle_click_mod_click_and_the_context_menu_open_a_row_in_a_new_tab() {
     assert_eq!(tab_count(&harness), 3, "Mod+click opened a tab");
     assert_eq!(local_location(&harness), fake.home_dir().join("Downloads"));
 
-    click_row(&mut harness, "This Machine", egui::PointerButton::Secondary);
+    click_row(&mut harness, "This machine", egui::PointerButton::Secondary);
     harness.get_by_label("Open in new tab").click();
     harness.step();
     settle(&mut harness);
@@ -550,6 +548,8 @@ fn places_can_be_reordered_removed_and_edited_and_survive_a_restart() {
         harness.get_by_label("Remove").click();
         harness.step();
         harness.step();
+        // The rows below it slide up.
+        slid(&mut harness);
         assert!(!titles(&harness).iter().any(|t| t == "Pictures"));
         assert_eq!(panel_rects(&harness, "Pictures"), Vec::<egui::Rect>::new());
 
@@ -653,7 +653,7 @@ fn this_machine_shows_utilisation_the_header_opens_the_overview_and_eject_works(
     harness.get_by_label("on-the-stick.txt");
 
     // The header opens the overview with the full table.
-    click_row(&mut harness, "This Machine", egui::PointerButton::Primary);
+    click_row(&mut harness, "This machine", egui::PointerButton::Primary);
     settle(&mut harness);
     assert_eq!(location(&harness), Virtual::Machine.location());
     for head in [
@@ -784,7 +784,7 @@ fn system_volumes_follow_hidden_files_in_the_overview_and_are_never_in_the_panel
     panel_row(&harness, "System");
     panel_row(&harness, "STICK");
     assert_eq!(in_panel(&harness), Vec::<&str>::new());
-    click_row(&mut harness, "This Machine", egui::PointerButton::Primary);
+    click_row(&mut harness, "This machine", egui::PointerButton::Primary);
     settle(&mut harness);
     assert_eq!(row_names(&harness), ["STICK", "System"]);
 
@@ -804,7 +804,7 @@ fn system_volumes_follow_hidden_files_in_the_overview_and_are_never_in_the_panel
     panel_row(&harness, "STICK");
 
     // No menu of the panel has the switch any more.
-    click_row(&mut harness, "This Machine", egui::PointerButton::Secondary);
+    click_row(&mut harness, "This machine", egui::PointerButton::Secondary);
     card_entries(&harness, &["Open in new tab"]);
     assert!(harness.query_by_label("Show system volumes").is_none());
     close_menu(&mut harness);
@@ -828,9 +828,9 @@ fn a_mounted_volume_appears_and_an_unmounted_one_goes_without_a_refresh() {
     let (mut harness, fake) = harness(dir.path());
     assert_eq!(panel_rects(&harness, "USB"), Vec::<egui::Rect>::new());
     assert_eq!(
-        panel_rects(&harness, "Add…").len(),
-        2,
-        "both sections empty"
+        panel_rects(&harness, "Network"),
+        Vec::<egui::Rect>::new(),
+        "no share, no section"
     );
     let mount = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     fake.add_volume(volume("USB", mount.path(), platform::VolumeKind::Removable));
@@ -853,10 +853,6 @@ fn a_mounted_volume_appears_and_an_unmounted_one_goes_without_a_refresh() {
         nas.y > panel_row(&harness, "Network").y,
         "nas under Network"
     );
-    assert!(
-        harness.query_by_label_contains("Add…").is_none(),
-        "nothing to add"
-    );
     fake.remove_volume(mount.path());
     assert!(
         step_until(&mut harness, Duration::from_secs(6), |h| {
@@ -872,22 +868,22 @@ fn sections_fold_with_the_chevron_and_the_fold_survives_a_restart() {
     let dir = tree();
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
     let config = fake.config_dir();
+    let share = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let nas = || volume("nas", share.path(), platform::VolumeKind::Network);
+    fake.add_volume(nas());
     {
         let mut harness = harness_with(dir.path(), &config, fake.clone(), Vec::new());
-        // The empty Network section shows its Add… row under the header.
-        let add = panel_rects(&harness, "Add…");
-        assert_eq!(add.len(), 2, "This Machine and Network are empty");
-        let network = panel_row(&harness, "Network");
-        // The chevron sits left of the title.
-        let chevron = egui::pos2(network.x - 60.0, network.y);
-        let chevrons: Vec<egui::Rect> = panel_rects(&harness, "Fold ");
-        let on_row = chevrons
-            .iter()
-            .find(|r| (r.center().y - network.y).abs() < 4.0)
-            .map_or(chevron, egui::Rect::center);
-        click_at(&mut harness, on_row, egui::PointerButton::Primary);
+        assert!(step_until(&mut harness, Duration::from_secs(5), |h| {
+            !panel_rects(h, "nas").is_empty()
+        }));
+        // The caret stands at the right end of the header.
+        let header = panel_rects(&harness, "Network")[0];
+        let caret = panel_rects(&harness, "Fold Network")[0];
+        assert!(caret.left() >= header.right() - 1.0, "{caret:?} {header:?}");
+        assert!((caret.center().y - header.center().y).abs() < 1.0);
+        click_at(&mut harness, caret.center(), egui::PointerButton::Primary);
         harness.step();
-        assert_eq!(panel_rects(&harness, "Add…").len(), 1, "Network folded");
+        assert!(panel_rects(&harness, "nas").is_empty(), "Network folded");
         assert_eq!(
             location(&harness),
             local(dir.path()),
@@ -899,9 +895,21 @@ fn sections_fold_with_the_chevron_and_the_fold_survives_a_restart() {
         );
         session_contains(&mut harness, "folded = [\"network\"]");
     }
-    let harness = harness_with(dir.path(), &config, fake, Vec::new());
-    assert_eq!(panel_rects(&harness, "Add…").len(), 1, "still folded");
-    panel_row(&harness, "Network");
+    let mut harness = harness_with(dir.path(), &config, fake.clone(), Vec::new());
+    let folded = |h: &Harness<'_, RickUi>| {
+        panel_rects(h, "nas").is_empty() && !panel_rects(h, "Unfold Network").is_empty()
+    };
+    assert!(
+        step_until(&mut harness, Duration::from_secs(5), folded),
+        "still folded"
+    );
+    // It goes with its last row, header and all, and comes back folded.
+    fake.remove_volume(share.path());
+    assert!(step_until(&mut harness, Duration::from_secs(6), |h| {
+        panel_rects(h, "Network").is_empty()
+    }));
+    fake.add_volume(nas());
+    assert!(step_until(&mut harness, Duration::from_secs(6), folded));
 }
 
 #[test]
@@ -911,11 +919,11 @@ fn with_the_panel_focused_up_down_enter_and_mod_enter_navigate() {
     click_row(&mut harness, "Home", egui::PointerButton::Primary);
     settle(&mut harness);
     assert_eq!(local_location(&harness), fake.home_dir());
-    assert!(harness.state().side_panel_state().focused());
+    assert!(harness.state().side_panel_focused());
     harness.key_press(egui::Key::ArrowDown);
     harness.step();
     assert_eq!(
-        harness.state().side_panel_state().focused_location(),
+        harness.state().side_panel_location(),
         Some(local(&fake.home_dir().join("Documents")))
     );
     harness.key_press(egui::Key::Enter);
@@ -934,12 +942,164 @@ fn with_the_panel_focused_up_down_enter_and_mod_enter_navigate() {
     harness.key_press(egui::Key::ArrowUp);
     harness.step();
     assert_eq!(
-        harness.state().side_panel_state().focused_location(),
+        harness.state().side_panel_location(),
         Some(local(&fake.home_dir()))
     );
     harness.key_press(egui::Key::Escape);
     harness.step();
-    assert!(!harness.state().side_panel_state().focused());
+    assert!(!harness.state().side_panel_focused());
+}
+
+/// Every window has rows of its own: the keyboard on a row of one is not
+/// lost to the other, whose panel is drawn after it, and does not come up
+/// in that other's panel.
+#[test]
+fn the_panels_of_two_windows_have_the_keyboard_each_for_itself() {
+    let dir = tree();
+    let (mut harness, fake) = harness(dir.path());
+    let first = harness.state().app().model().focused_window;
+    command(&mut harness, app::Command::NewWindow);
+    settle(&mut harness);
+    command(&mut harness, app::Command::FocusWindow(first));
+    // The second window is drawn inside the first, away from its edge.
+    harness
+        .query_all_by_label("Home")
+        .min_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
+        .unwrap_or_else(|| panic!("no Home row"))
+        .focus();
+    for _ in 0..3 {
+        harness.step();
+        assert!(harness.state().side_panel_focused());
+    }
+    harness.key_press(egui::Key::ArrowDown);
+    harness.step();
+    harness.step();
+    assert_eq!(
+        harness.state().side_panel_location(),
+        Some(local(&fake.home_dir().join("Documents")))
+    );
+    assert!(harness.state().side_panel_focused());
+    assert_eq!(tab(&harness).selected().count(), 0, "not the list's key");
+}
+
+/// The panel hidden while the keyboard is in it leaves the list its keys.
+#[test]
+fn a_hidden_panel_has_no_keyboard() {
+    let dir = tree();
+    let (mut harness, _fake) = harness(dir.path());
+    click_row(&mut harness, "Home", egui::PointerButton::Primary);
+    settle(&mut harness);
+    assert!(harness.state().side_panel_focused());
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::B);
+    harness.step();
+    harness.step();
+    assert!(!harness.state().side_panel_focused());
+    harness.key_press(egui::Key::ArrowDown);
+    harness.step();
+    harness.step();
+    assert_eq!(tab(&harness).selected().count(), 1);
+}
+
+/// What a [`Restorer`] was asked to restore, a run each.
+type Asked = Arc<Mutex<Vec<Vec<String>>>>;
+
+/// A plugin with an action for the role *restore*, under an id Rick does
+/// not know, that only notes what it was run on.
+struct Restorer(ext::Manifest, Asked);
+
+impl Restorer {
+    fn new(asked: &Asked) -> Self {
+        let manifest = ext::Manifest {
+            id: types::ExtId("restorer"),
+            name: "Restorer",
+            description: "",
+            icon: "",
+            version: ext::Version::new(0, 1, 0),
+            api_version: ext::API_VERSION,
+            requires: ext::Capabilities::empty(),
+            points: ext::Points::ACTION,
+            platforms: ext::Platforms::ALL,
+            previews: &[],
+            markers: &[],
+            permissions: &[],
+            connections: &[],
+            commands: &[],
+        };
+        Self(manifest, Arc::clone(asked))
+    }
+}
+
+impl Extension for Restorer {
+    fn manifest(&self) -> &ext::Manifest {
+        &self.0
+    }
+    fn register(&self, reg: &mut ext::Registry) -> Result<(), types::Error> {
+        reg.action(Arc::new(PutBack(Arc::clone(&self.1))));
+        Ok(())
+    }
+}
+
+struct PutBack(Asked);
+
+impl ext::Action for PutBack {
+    fn id(&self) -> ActionId {
+        ActionId("restorer.back")
+    }
+    fn label(&self) -> ext::Text {
+        ext::Text("Put back")
+    }
+    fn group(&self) -> ext::ActionGroup {
+        ext::ActionGroup::Core
+    }
+    fn role(&self) -> Option<ext::ActionRole> {
+        Some(ext::ActionRole::Restore)
+    }
+    fn default_shortcut(&self) -> Option<ext::Shortcut> {
+        None
+    }
+    fn availability(&self, _: &ext::ActionCtx) -> ext::Availability {
+        ext::Availability::Enabled
+    }
+    fn run(
+        &self,
+        ctx: ext::ActionCtx,
+        _: &ext::JobRunner,
+        _: &dyn ext::UiHost,
+    ) -> Result<ext::ActionOutcome, types::Error> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(ctx.selection.iter().map(|e| e.name.clone()).collect());
+        Ok(ext::ActionOutcome::Done)
+    }
+}
+
+/// Issue 391: Enter in the Trash is the action whose role that is, by
+/// whatever id; the first registered where there are two.
+#[test]
+fn enter_in_the_trash_is_the_action_that_says_it_restores() {
+    let dir = tree();
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let asked = Asked::default();
+    let config = fake.config_dir();
+    let restorer: Arc<dyn Extension> = Arc::new(Restorer::new(&asked));
+    let mut harness = harness_with(dir.path(), &config, fake, vec![restorer]);
+    select(&mut harness, "b.txt");
+    run(&mut harness, "core.trash");
+    settle(&mut harness);
+    click_row(&mut harness, "Trash", egui::PointerButton::Primary);
+    settle(&mut harness);
+    assert_eq!(location(&harness), Virtual::Trash.location());
+    assert_eq!(row_names(&harness), ["b.txt"]);
+    harness.get_by_label("b.txt").click();
+    harness.step();
+    harness.step();
+    harness.key_press(egui::Key::Enter);
+    harness.step();
+    settle(&mut harness);
+    let seen = asked.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    assert_eq!(seen, [["b.txt"]]);
+    assert!(!dir.path().join("b.txt").exists(), "it only took note");
 }
 
 #[test]
@@ -966,7 +1126,7 @@ fn the_trash_view_lists_restores_undoes_and_empties() {
     harness.get_by_label("b.txt").click();
     harness.step();
     harness.step();
-    assert!(!harness.state().side_panel_state().focused());
+    assert!(!harness.state().side_panel_focused());
     harness.key_press(egui::Key::Enter);
     harness.step();
     settle(&mut harness);
@@ -1083,8 +1243,10 @@ fn copies_on_one_volume_run_in_turn_and_on_disjoint_volumes_together() {
         &fake.config_dir(),
         fake,
         vec![
-            Arc::new(MemExtension::new(Arc::clone(&s3))),
-            Arc::new(MemExtension::new(Arc::clone(&azure))),
+            Arc::new(MemExtension::new(Arc::clone(&s3)).in_section(ext::ConnectionSection::Cloud)),
+            Arc::new(
+                MemExtension::new(Arc::clone(&azure)).in_section(ext::ConnectionSection::Cloud),
+            ),
         ],
     );
     let receive = |harness: &mut Harness<'_, RickUi>, provider: &str, name: &str, to: &str| {
@@ -1182,7 +1344,9 @@ fn cancelling_the_running_copy_starts_the_waiting_one() {
         dir.path(),
         &fake.config_dir(),
         fake,
-        vec![Arc::new(MemExtension::new(Arc::clone(&s3)))],
+        vec![Arc::new(
+            MemExtension::new(Arc::clone(&s3)).in_section(ext::ConnectionSection::Cloud),
+        )],
     );
     for (name, to) in [("slow.bin", "/dst"), ("next.bin", "/other")] {
         command(
@@ -1308,8 +1472,18 @@ fn the_operations_area_shows_a_bar_per_row_and_stays_responsive_with_many_jobs()
         !panel_rects(&harness, "8 running").is_empty(),
         "the drawer's summary"
     );
+    let medium = ui_egui::fonts::medium(13.0).family;
+    for title in ["8 running", "job 0"] {
+        assert!(families_of(&harness, title).contains(&medium), "{title}");
+    }
+    // Where the panel is too narrow for both, the time left alone.
+    let detail_lines = harness
+        .query_all_by_label_contains("")
+        .filter_map(|node| node.accesskit_node().value())
+        .filter(|text| text.contains("of 2000") || text.ends_with(" left"))
+        .count();
     assert!(
-        harness.query_all_by_label_contains("of 2000").count() >= 5,
+        detail_lines >= 5,
         "the rows show done of total (at least the capped five are visible)"
     );
     let _ = go_tx.send(true);
@@ -1856,7 +2030,7 @@ fn a_drives_properties_leave_out_what_the_platform_does_not_give() {
 
     // The disc, from the overview's row: read-only, the bar without a
     // percentage, nothing to eject or format.
-    click_row(&mut harness, "This Machine", egui::PointerButton::Primary);
+    click_row(&mut harness, "This machine", egui::PointerButton::Primary);
     settle(&mut harness);
     let table = pane_rect(&harness);
     let row = harness
@@ -2035,7 +2209,7 @@ fn the_side_panels_menus_are_the_menu_card_of_the_file_list() {
     close_menu(&mut harness);
 
     // A section's header: Open in new tab alone, on the same card.
-    click_row(&mut harness, "This Machine", egui::PointerButton::Secondary);
+    click_row(&mut harness, "This machine", egui::PointerButton::Secondary);
     harness.step();
     card_entries(&harness, &["Open in new tab"]);
     close_menu(&mut harness);
@@ -2075,7 +2249,7 @@ fn the_side_panels_menus_are_the_menu_card_of_the_file_list() {
     fake.set_format_tool(true);
 
     // A row of the This Machine overview: the same card, with Open first.
-    click_row(&mut harness, "This Machine", egui::PointerButton::Primary);
+    click_row(&mut harness, "This machine", egui::PointerButton::Primary);
     settle(&mut harness);
     let table = pane_rect(&harness);
     let row = harness
@@ -2100,4 +2274,806 @@ fn the_side_panels_menus_are_the_menu_card_of_the_file_list() {
         h.state().app().model().volumes.len() == 1
     }));
     assert_eq!(fake.ejected(), [stick.path().to_path_buf()]);
+}
+
+/// Whether the focused pane is at a folder whose path ends in `end`.
+fn at(harness: &Harness<'_, RickUi>, end: &str) -> bool {
+    platform::paths::to_path(&location(harness).path).is_ok_and(|path| path.ends_with(end))
+}
+
+fn type_text(harness: &mut Harness<'_, RickUi>, text: &str) {
+    harness.event(egui::Event::Text(text.to_owned()));
+    harness.step();
+    harness.step();
+}
+
+/// *Add network share*: *Connect…* opens it, an address
+/// that is none stays in the field with the reason, one that is goes to the
+/// system, and the share is a row that opens it and disconnects it.
+#[test]
+fn a_network_share_is_added_by_its_address_opened_and_disconnected() {
+    let dir = tree();
+    let (mut harness, fake) = harness(dir.path());
+    click_row(&mut harness, "Connect…", egui::PointerButton::Primary);
+    assert!(harness.query_by_label("Add network share").is_some());
+    assert!(harness.query_by_label_contains("Address *").is_some());
+
+    // The address has the keyboard. Nothing wrong reaches the system, and
+    // a password is not repeated.
+    for (address, reason) in [
+        ("ftp://nas/x", "The address starts with smb://"),
+        ("smb://nas", "no share on it"),
+        ("smb://me:se cret@nas/x", "Leave the password out"),
+    ] {
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.step();
+        type_text(&mut harness, address);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.step();
+        assert!(
+            harness.query_by_label_contains(reason).is_some(),
+            "{address}"
+        );
+        assert!(harness.query_by_label_contains("se cret").is_none());
+        // The field has the address and, with it, the keyboard: what is
+        // typed next takes its place.
+        assert!(harness.query_all_by_value(address).next().is_some());
+    }
+    assert_eq!(fake.shares_connected(), Vec::<String>::new());
+
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.step();
+    type_text(&mut harness, r"\\nas\projects\2026 plans");
+    assert!(
+        harness
+            .query_by_label_contains("Leave the password")
+            .is_none(),
+        "an edit takes the reason away"
+    );
+    harness.key_press(egui::Key::Tab);
+    harness.step();
+    type_text(&mut harness, r"WORK\ann");
+    let connect = harness.get_by_label("Connect").rect().center();
+    click_at(&mut harness, connect, egui::PointerButton::Primary);
+    assert!(
+        step_until(&mut harness, Duration::from_secs(10), |h| at(
+            h,
+            "2026 plans"
+        )),
+        "{:?}",
+        location(&harness)
+    );
+    assert!(harness.query_by_label("Add network share").is_none());
+    assert_eq!(
+        fake.shares_connected(),
+        ["smb://WORK;ann@nas/projects/2026%20plans"]
+    );
+    // Nothing is kept: the system has the share, Rick no connection.
+    let model = harness.state().app().model();
+    assert_eq!(model.settings.connections.len(), 0);
+
+    // The row opens the share itself, and its menu lets go of it.
+    let share = "projects on nas";
+    click_row(&mut harness, share, egui::PointerButton::Primary);
+    settle(&mut harness);
+    assert!(at(&harness, "nas-projects"), "{:?}", location(&harness));
+    click_row(&mut harness, share, egui::PointerButton::Secondary);
+    harness.step();
+    let entries = card_entries(&harness, &["Open in new tab", "Disconnect"]);
+    click_at(
+        &mut harness,
+        entries[1].center(),
+        egui::PointerButton::Primary,
+    );
+    assert!(step_until(&mut harness, Duration::from_secs(5), |h| {
+        h.state().app().model().volumes.is_empty() && !at(h, "nas-projects")
+    }));
+    assert_eq!(fake.ejected().len(), 1);
+    // The section is gone with it; an overview a saved session opens
+    // offers it as well.
+    assert_eq!(panel_rects(&harness, "Network"), Vec::<egui::Rect>::new());
+    let pane = pane(&harness);
+    let to = Virtual::Network.location();
+    command(&mut harness, app::Command::Navigate { pane, to });
+    settle(&mut harness);
+    let table = pane_rect(&harness);
+    let add = harness.get_by_label("Add network share…").rect().center();
+    assert!(table.contains(add));
+    click_at(&mut harness, add, egui::PointerButton::Primary);
+    assert!(harness.state().side_panel_state().share.is_some());
+    harness.key_press(egui::Key::Escape);
+    harness.step();
+    assert!(harness.state().side_panel_state().share.is_none());
+}
+
+/// The password a share needs is asked for by the question dialogue while
+/// the system connects, and an error is shown.
+#[test]
+fn a_share_that_needs_a_password_asks_for_it_and_an_error_is_shown() {
+    let dir = tree();
+    let (mut harness, fake) = harness(dir.path());
+    fake.set_share_host(platform::FakeShareHost::Password("se cret".into()));
+    let address =
+        platform::ShareAddress::parse("smb://ann@nas/projects").unwrap_or_else(|e| panic!("{e}"));
+    let pane = pane(&harness);
+    let connect = app::Command::ConnectShare { pane, address };
+    command(&mut harness, connect.clone());
+    assert!(step_until(&mut harness, Duration::from_secs(5), |h| {
+        h.query_by_label("Password for projects on nas").is_some()
+    }));
+    assert!(harness.query_by_label_contains("password of ann").is_some());
+    harness.step();
+    type_text(&mut harness, "se cret");
+    harness.key_press(egui::Key::Enter);
+    assert!(step_until(&mut harness, Duration::from_secs(5), |h| at(
+        h,
+        "nas-projects"
+    )));
+    fake.set_share_host(platform::FakeShareHost::Refuses("No route to host".into()));
+    command(&mut harness, connect);
+    assert!(step_until(&mut harness, Duration::from_secs(5), |h| {
+        h.state()
+            .toasts()
+            .iter()
+            .any(|(_, text)| text.contains("No route to host"))
+    }));
+}
+
+/// A plugged-in drive that nothing has mounted is a card under This
+/// Machine: a click, or Enter, mounts it and opens it. The overview lists
+/// it with *Mount*.
+#[test]
+fn a_drive_that_is_not_mounted_is_a_card_that_mounts_and_opens_it() {
+    let dir = tree();
+    let (mut harness, fake) = harness(dir.path());
+    let stick = |name: &str, device: &str| platform::UnmountedVolume {
+        name: name.into(),
+        device: device.into(),
+        kind: platform::VolumeKind::Removable,
+        fs_type: "vfat".into(),
+        size: Some(32 << 30),
+    };
+    fake.set_unmounted(vec![
+        stick("STICK", "/dev/sdb1"),
+        stick("CARD", "/dev/sdc1"),
+        stick("BACKUP", "/dev/sdd1"),
+    ]);
+    // No command, no refresh: the poll finds them.
+    assert!(step_until(&mut harness, Duration::from_secs(6), |h| {
+        !panel_rects(h, "STICK").is_empty()
+    }));
+    assert!(harness.query_by_label("STICK · Not mounted").is_some());
+    assert!(panel_row(&harness, "STICK").y < panel_row(&harness, "Connect…").y);
+
+    click_row(&mut harness, "STICK", egui::PointerButton::Primary);
+    assert!(step_until(&mut harness, Duration::from_secs(5), |h| at(
+        h,
+        "mounts/STICK"
+    )));
+    settle(&mut harness);
+    // Now it is a drive like any other.
+    assert!(harness.query_by_label("STICK · Not mounted").is_none());
+    assert_eq!(panel_rects(&harness, "Eject STICK").len(), 1);
+
+    // By the keyboard: the panel has it since the click.
+    let model = harness.state().app().model();
+    assert_eq!(model.unmounted.len(), 2);
+    click_row(&mut harness, "This machine", egui::PointerButton::Primary);
+    settle(&mut harness);
+    for _ in 0..2 {
+        harness.key_press(egui::Key::ArrowDown);
+        harness.step();
+    }
+    harness.key_press(egui::Key::Enter);
+    assert!(
+        step_until(&mut harness, Duration::from_secs(5), |h| at(
+            h,
+            "mounts/CARD"
+        )),
+        "{:?}",
+        location(&harness)
+    );
+
+    // The overview's button.
+    click_row(&mut harness, "This machine", egui::PointerButton::Primary);
+    settle(&mut harness);
+    let table = pane_rect(&harness);
+    let mount = harness.get_by_label("Mount").rect().center();
+    assert!(table.contains(mount));
+    click_at(&mut harness, mount, egui::PointerButton::Primary);
+    assert!(step_until(&mut harness, Duration::from_secs(5), |h| at(
+        h,
+        "mounts/BACKUP"
+    )));
+}
+
+/// The card of a drive goes when the keyboard mounts the drive, and the
+/// keyboard goes to the list: Shift+F10 is the folder's menu then, and no
+/// menu waits for a later key.
+#[test]
+fn the_keyboard_goes_to_the_list_when_its_drive_card_goes() {
+    let dir = tree();
+    let (mut harness, fake) = harness(dir.path());
+    fake.set_unmounted(vec![platform::UnmountedVolume {
+        name: "STICK".into(),
+        device: "/dev/sdb1".into(),
+        kind: platform::VolumeKind::Removable,
+        fs_type: "vfat".into(),
+        size: Some(32 << 30),
+    }]);
+    let card = "STICK · Not mounted";
+    assert!(step_until(&mut harness, Duration::from_secs(6), |h| {
+        h.query_by_label(card).is_some()
+    }));
+    harness.get_by_label(card).focus();
+    harness.step();
+    harness.step();
+    assert!(harness.state().side_panel_focused());
+    harness.key_press(egui::Key::Space);
+    assert!(step_until(&mut harness, Duration::from_secs(5), |h| {
+        at(h, "mounts/STICK") && h.query_by_label(card).is_none()
+    }));
+    settle(&mut harness);
+    let menu_open = |h: &Harness<'_, RickUi>| egui::Popup::is_any_open(&h.ctx);
+    harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::F10);
+    harness.step();
+    harness.step();
+    assert!(menu_open(&harness));
+    assert!(harness.query_by_label("Refresh").is_some(), "the folder's");
+    harness.key_press(egui::Key::Escape);
+    harness.step();
+    harness.key_press(egui::Key::ArrowDown);
+    harness.step();
+    harness.step();
+    assert!(!menu_open(&harness));
+    assert!(!harness.state().side_panel_focused());
+}
+
+/// Steps past the slide of the rows of the Places list.
+fn slid(harness: &mut Harness<'_, RickUi>) {
+    for _ in 0..6 {
+        harness.step();
+    }
+}
+
+/// The rows of the panel announced as the current place.
+fn current(harness: &Harness<'_, RickUi>) -> Vec<String> {
+    harness
+        .query_all_by_label_contains("")
+        .filter(|node| {
+            node.accesskit_node().data().aria_current()
+                == Some(egui::accesskit::AriaCurrent::Location)
+        })
+        .filter_map(|node| node.accesskit_node().label())
+        .collect()
+}
+
+/// SPEC.md *Current place*: one row at most is marked, the nearest at or
+/// above the focused pane's folder over places and drives alike, a virtual
+/// location's own, or the header of the section whose overview shows.
+#[test]
+fn the_row_the_focused_pane_is_in_is_marked() {
+    let dir = tree();
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let stick = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    fs::create_dir_all(stick.path().join("a/b")).unwrap_or_else(|e| panic!("{e}"));
+    fake.add_volume(volume(
+        "STICK",
+        stick.path(),
+        platform::VolumeKind::Removable,
+    ));
+    let home = fake.home_dir();
+    fs::create_dir_all(home.join("Downloads/deep/er")).unwrap_or_else(|e| panic!("{e}"));
+    fs::create_dir_all(home.join("Projects")).unwrap_or_else(|e| panic!("{e}"));
+    let mut harness = harness_with(dir.path(), &fake.config_dir(), fake.clone(), Vec::new());
+    assert!(step_until(&mut harness, Duration::from_secs(5), |h| {
+        !panel_rects(h, "STICK").is_empty()
+    }));
+    assert_eq!(current(&harness), Vec::<String>::new(), "under no row");
+    let first = pane(&harness);
+    let go = |harness: &mut Harness<'_, RickUi>, to: Location| {
+        let pane = pane(harness);
+        command(harness, app::Command::Navigate { pane, to });
+        settle(harness);
+        current(harness)
+    };
+    assert_eq!(go(&mut harness, local(&home)), ["Home"]);
+    assert_eq!(go(&mut harness, local(&home.join("Projects"))), ["Home"]);
+    let downloads = home.join("Downloads");
+    assert_eq!(go(&mut harness, local(&downloads)), ["Downloads"]);
+    let deep = downloads.join("deep/er");
+    assert_eq!(go(&mut harness, local(&deep)), ["Downloads"]);
+    let on_stick = go(&mut harness, local(&stick.path().join("a/b")));
+    assert_eq!(on_stick, ["STICK · 60%"]);
+    assert_eq!(go(&mut harness, Virtual::Trash.location()), ["Trash"]);
+    let overview = Virtual::Machine.location();
+    assert_eq!(go(&mut harness, overview), ["This machine"]);
+    // The overview of a section that is not there marks nothing.
+    let none = go(&mut harness, Virtual::Cloud.location());
+    assert_eq!(none, Vec::<String>::new(), "no Cloud header to mark");
+
+    // The mark follows the focus from pane to pane.
+    go(&mut harness, local(&downloads));
+    command(
+        &mut harness,
+        app::Command::Split {
+            pane: first,
+            dir: model::SplitDir::Right,
+        },
+    );
+    settle(&mut harness);
+    assert_ne!(pane(&harness), first, "the new pane has the focus");
+    assert_eq!(go(&mut harness, Virtual::Recent.location()), ["Recent"]);
+    command(&mut harness, app::Command::FocusPane(first));
+    harness.step();
+    assert_eq!(current(&harness), ["Downloads"]);
+}
+
+/// The font families the panel draws `text` in.
+fn families_of(harness: &Harness<'_, RickUi>, text: &str) -> Vec<egui::FontFamily> {
+    let edge = pane_rect(harness).left();
+    harness
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(t) if t.galley.text() == text && t.pos.x < edge => {
+                Some(t.galley.job.sections[0].format.font_id.family.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The fills of the shapes of `height` in the panel's row `at`.
+fn fills_of(harness: &Harness<'_, RickUi>, at: egui::Rect, height: f32) -> Vec<egui::Color32> {
+    harness
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Rect(r)
+                if at.contains(r.rect.center()) && (r.rect.height() - height).abs() < 0.1 =>
+            {
+                Some(r.fill)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The marked row's label is in medium weight, as the section headers and
+/// the last part of the path are, and what is grey on the other rows is
+/// `bg/pane` on it, where the greys would not show (specs/gui-side-panel.md
+/// *Current place*).
+#[test]
+fn the_marked_row_is_in_medium_weight_and_its_greys_show() {
+    let dir = tree();
+    fs::write(dir.path().join("gone.txt"), "gone").unwrap_or_else(|e| panic!("{e}"));
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let stick = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    fake.add_volume(volume(
+        "STICK",
+        stick.path(),
+        platform::VolumeKind::Removable,
+    ));
+    fake.trash(&dir.path().join("gone.txt"))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let mut harness = harness_with(dir.path(), &fake.config_dir(), fake.clone(), Vec::new());
+    assert!(step_until(&mut harness, Duration::from_secs(5), |h| {
+        !panel_rects(h, "STICK").is_empty() && !h.state().app().model().trash.items.is_empty()
+    }));
+    let scheme = ui_egui::theme::scheme_of(&harness.ctx);
+    let medium = ui_egui::fonts::medium(13.0).family;
+    let regular = egui::FontFamily::Proportional;
+    // The whole row, as the panel announces it.
+    let row = |harness: &Harness<'_, RickUi>, name: &str| panel_rects(harness, name)[0];
+    assert_eq!(
+        families_of(&harness, "This machine"),
+        std::slice::from_ref(&medium)
+    );
+
+    let stick = local(stick.path());
+    // The place the pane is in, and the grey of the drive's track and of
+    // the Trash pill.
+    for (to, stick_font, track, trash_font, pill) in [
+        (
+            local(dir.path()),
+            &regular,
+            scheme.bg_track,
+            &regular,
+            scheme.trash_low_bg,
+        ),
+        (
+            stick,
+            &medium,
+            scheme.bg_pane,
+            &regular,
+            scheme.trash_low_bg,
+        ),
+        (
+            Virtual::Trash.location(),
+            &regular,
+            scheme.bg_track,
+            &medium,
+            scheme.bg_pane,
+        ),
+    ] {
+        let at = pane(&harness);
+        let place = to.path.clone();
+        command(&mut harness, app::Command::Navigate { pane: at, to });
+        settle(&mut harness);
+        assert_eq!(
+            families_of(&harness, "STICK"),
+            std::slice::from_ref(stick_font),
+            "{place:?}"
+        );
+        assert_eq!(
+            families_of(&harness, "Trash"),
+            std::slice::from_ref(trash_font),
+            "{place:?}"
+        );
+        // The whole track lies under the part that is filled.
+        let bar = fills_of(&harness, row(&harness, "STICK"), 4.0);
+        assert_eq!(bar.first(), Some(&track), "{place:?}");
+        let trash = fills_of(&harness, row(&harness, "Trash"), 20.0);
+        assert_eq!(trash, [pill], "{place:?}");
+    }
+}
+
+/// Presses the primary button at `at`, where it stays down.
+fn press(harness: &mut Harness<'_, RickUi>, at: egui::Pos2) {
+    harness.event(egui::Event::PointerMoved(at));
+    harness.step();
+    harness.event(egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.step();
+}
+
+/// Moves the pointer to `to`, in steps, and holds it there for a slide.
+fn hold_at(harness: &mut Harness<'_, RickUi>, from: egui::Pos2, to: egui::Pos2) {
+    for i in 1..=4u8 {
+        let t = f32::from(i) / 4.0;
+        harness.event(egui::Event::PointerMoved(from + (to - from) * t));
+        harness.step();
+    }
+    slid(harness);
+}
+
+fn release(harness: &mut Harness<'_, RickUi>, at: egui::Pos2) {
+    harness.event(egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.step();
+}
+
+/// The titles of the places, in the order of the list.
+fn places(harness: &Harness<'_, RickUi>) -> Vec<String> {
+    let rows = harness.state().app().model().places.rows();
+    rows.iter().map(|p| p.title.clone()).collect()
+}
+
+fn top_of(harness: &Harness<'_, RickUi>, row: &str) -> f32 {
+    panel_rects(harness, row)[0].top()
+}
+
+/// SPEC.md *Moving a place*: the dragged row follows the pointer where it
+/// was grabbed, inside the list, and its neighbours slide apart to leave
+/// the gap; the list changes on release only, the row settles, and Escape
+/// lets it go back.
+#[test]
+fn a_dragged_place_follows_the_pointer_and_its_neighbours_make_way() {
+    let dir = tree();
+    let (mut harness, _fake) = harness(dir.path());
+    let before = places(&harness);
+    let row = panel_rects(&harness, "Home")[0];
+    let (top, height) = (row.top(), row.height());
+    // Where the rows belong, from the first place to the last.
+    let slots: Vec<f32> = std::iter::successors(Some(top), |y| Some(y + height))
+        .take(before.len())
+        .collect();
+    let near = |a: f32, b: f32| (a - b).abs() < 0.6;
+    assert_eq!(before[..3], ["Home", "Documents", "Pictures"]);
+
+    // Home grabbed near its top and held a little past the second place.
+    let grab = egui::pos2(row.center().x, top + 5.0);
+    let held = grab + egui::vec2(12.0, 2.0 * height + 6.0);
+    press(&mut harness, grab);
+    let first = grab + (held - grab) / 2.0;
+    harness.event(egui::Event::PointerMoved(first));
+    for _ in 0..3 {
+        harness.step();
+    }
+    // On its way, and not there yet: a slide and no jump.
+    let sliding = top_of(&harness, "Documents");
+    assert!(sliding < slots[1] && sliding > slots[0], "{sliding}");
+    hold_at(&mut harness, first, held);
+    assert!(
+        near(top_of(&harness, "Home"), slots[2] + 6.0),
+        "at its grip"
+    );
+    assert!(near(top_of(&harness, "Documents"), slots[0]));
+    assert!(near(top_of(&harness, "Pictures"), slots[1]));
+    assert!(near(top_of(&harness, "Downloads"), slots[3]));
+    assert_eq!(places(&harness), before, "nothing moves before the release");
+
+    // Escape: back where it was, and the button that comes up later moves
+    // nothing.
+    harness.key_press(egui::Key::Escape);
+    harness.step();
+    slid(&mut harness);
+    assert!(near(top_of(&harness, "Home"), slots[0]));
+    assert!(near(top_of(&harness, "Documents"), slots[1]));
+    release(&mut harness, held);
+    settle(&mut harness);
+    assert_eq!(places(&harness), before);
+    assert_eq!(location(&harness), local(dir.path()), "and opens nothing");
+
+    // The same after a rest, while no frame was drawn: still a slide.
+    press(&mut harness, grab);
+    hold_at(&mut harness, grab, held);
+    let now = harness.ctx.input(|i| i.time);
+    harness.input_mut().time = Some(now + 5.0);
+    harness.key_press(egui::Key::Escape);
+    harness.step();
+    harness.input_mut().time = None;
+    harness.step();
+    let sliding = top_of(&harness, "Home");
+    assert!(sliding > slots[0] && sliding < slots[2], "{sliding}");
+    slid(&mut harness);
+    assert!(near(top_of(&harness, "Home"), slots[0]));
+    release(&mut harness, held);
+
+    // Again, far under the list: held inside it, at its end.
+    let last = slots[before.len() - 1];
+    let below = grab + egui::vec2(0.0, 60.0 * height);
+    press(&mut harness, grab);
+    hold_at(&mut harness, grab, below);
+    assert!(near(top_of(&harness, "Home"), last));
+    release(&mut harness, below);
+    harness.step();
+    assert_eq!(places(&harness).last().map(String::as_str), Some("Home"));
+    assert!(near(top_of(&harness, "Home"), last));
+    assert!(near(top_of(&harness, "Documents"), slots[0]));
+    settle(&mut harness);
+    assert_eq!(location(&harness), local(dir.path()), "a drag is no click");
+}
+
+/// With reduced motion the rows change places at once; the lifted row
+/// still follows the pointer.
+#[test]
+fn with_reduced_motion_the_places_do_not_slide() {
+    let dir = tree();
+    let (mut harness, fake) = harness(dir.path());
+    fake.set_reduce_motion(true);
+    let row = panel_rects(&harness, "Home")[0];
+    let grab = row.center();
+    press(&mut harness, grab);
+    let to = grab + egui::vec2(0.0, 0.7 * row.height());
+    harness.event(egui::Event::PointerMoved(to));
+    harness.step();
+    harness.step();
+    let documents = top_of(&harness, "Documents");
+    assert!((documents - row.top()).abs() < 0.6, "{documents}");
+    let home = top_of(&harness, "Home");
+    assert!((home - row.top() - 0.7 * row.height()).abs() < 0.6);
+    release(&mut harness, to);
+    harness.step();
+    assert_eq!(places(&harness)[..2], ["Documents", "Home"]);
+}
+
+/// A folder dragged in from a file list opens the gap, which closes when
+/// the drag leaves the list; dropped, its row is in it.
+#[test]
+fn a_folder_dragged_over_the_places_opens_the_gap_it_lands_in() {
+    let dir = tree();
+    let sub = dir.path().join("incoming");
+    fs::create_dir(&sub).unwrap_or_else(|e| panic!("{e}"));
+    let (mut harness, _fake) = harness(dir.path());
+    let table = pane_rect(&harness);
+    let from = harness
+        .query_all_by_label("incoming")
+        .map(|n| n.rect().center())
+        .find(|at| table.contains(*at))
+        .unwrap_or_else(|| panic!("no row"));
+    let documents = panel_rects(&harness, "Documents")[0];
+    let machine = panel_rects(&harness, "This machine")[0];
+    let height = documents.height();
+    let near = |a: f32, b: f32| (a - b).abs() < 0.6;
+    press(&mut harness, from);
+    let over = documents.center() - egui::vec2(0.0, 6.0);
+    hold_at(&mut harness, from, over);
+    assert!(near(
+        top_of(&harness, "Documents"),
+        documents.top() + height
+    ));
+    // What is under the list makes way too.
+    assert!(near(
+        top_of(&harness, "This machine"),
+        machine.top() + height
+    ));
+    // Out of the list: closed again.
+    hold_at(&mut harness, over, from);
+    assert!(near(top_of(&harness, "Documents"), documents.top()));
+    hold_at(&mut harness, from, over);
+    release(&mut harness, over);
+    harness.step();
+    assert_eq!(places(&harness)[1], "incoming");
+    let landed = panel_rects(&harness, "incoming");
+    assert!(
+        near(landed[0].top(), documents.top()),
+        "{landed:?} {documents:?}"
+    );
+    assert!(near(
+        top_of(&harness, "Documents"),
+        documents.top() + height
+    ));
+    slid(&mut harness);
+    assert!(near(
+        top_of(&harness, "This machine"),
+        machine.top() + height
+    ));
+}
+
+/// In a panel too short for the list the panel scrolls while the row is
+/// held at its edge.
+#[test]
+fn a_place_held_at_the_edge_scrolls_a_short_panel() {
+    let dir = tree();
+    let (mut harness, _fake) = harness(dir.path());
+    harness.set_size(egui::vec2(1000.0, 230.0));
+    settle(&mut harness);
+    let home = panel_rects(&harness, "Home")[0];
+    let foot = egui::pos2(home.center().x, 222.0);
+    press(&mut harness, home.center());
+    hold_at(&mut harness, home.center(), foot);
+    for _ in 0..30 {
+        harness.step();
+    }
+    let trash = top_of(&harness, "Trash");
+    assert!(trash < 222.0, "the end of the list came into view: {trash}");
+    release(&mut harness, foot);
+    harness.step();
+    assert_eq!(places(&harness).last().map(String::as_str), Some("Home"));
+}
+
+/// SPEC.md *Connect…*: the row takes the keyboard like the others and
+/// Enter opens its menu with the first entry marked; the kinds stand in
+/// their order, each opening its own dialogue.
+#[test]
+fn connect_offers_every_kind_and_takes_the_keyboard() {
+    let dir = tree();
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let extensions: Vec<Arc<dyn Extension>> = vec![
+        Arc::new(ext_vfs_s3::S3Extension::new()),
+        Arc::new(ext_ssh::SshExtension::new()),
+    ];
+    let mut harness = harness_with(dir.path(), &fake.config_dir(), fake, extensions);
+    // No header offers a kind, and with nothing in them there is none.
+    click_row(&mut harness, "This machine", egui::PointerButton::Secondary);
+    card_entries(&harness, &["Open in new tab"]);
+    assert!(harness.query_by_label("Network share").is_none());
+    close_menu(&mut harness);
+
+    click_row(&mut harness, "Connect…", egui::PointerButton::Primary);
+    let kinds = ["Network share", "SSH server", "Amazon S3"];
+    let rects = card_entries(&harness, &kinds);
+    let row = panel_rects(&harness, "Connect…")[0];
+    assert!(rects.is_sorted_by(|a, b| a.top() < b.top()), "{rects:?}");
+    assert!(rects[2].bottom() <= row.top() + 1.0, "over the row");
+    harness.get_by_label("Amazon S3").click();
+    harness.step();
+    harness.step();
+    let title = |h: &Harness<'_, RickUi>| {
+        let dialog = h.state().side_panel_state().connection.as_ref();
+        dialog.map(|dialog| dialog.title.clone())
+    };
+    assert_eq!(title(&harness).as_deref(), Some("S3"));
+    harness.key_press(egui::Key::Escape);
+    harness.step();
+    harness.step();
+
+    // By the keyboard, from the row above it.
+    click_row(&mut harness, "This machine", egui::PointerButton::Secondary);
+    close_menu(&mut harness);
+    assert!(harness.state().side_panel_focused());
+    harness.key_press(egui::Key::ArrowDown);
+    harness.step();
+    harness.key_press(egui::Key::Enter);
+    for _ in 0..3 {
+        harness.step();
+    }
+    card_entries(&harness, &kinds);
+    harness.key_press(egui::Key::ArrowDown);
+    harness.step();
+    harness.key_press(egui::Key::Enter);
+    harness.step();
+    harness.step();
+    assert_eq!(title(&harness).as_deref(), Some("SSH"));
+}
+
+/// Holding a folder at the edge goes on to the places out of view, as far
+/// as the list goes, and what is out of view opens no gap.
+#[test]
+fn a_folder_held_at_the_edge_scrolls_a_short_panel_to_its_ends() {
+    let dir = tree();
+    fs::create_dir(dir.path().join("incoming")).unwrap_or_else(|e| panic!("{e}"));
+    let (mut harness, _fake) = harness(dir.path());
+    harness.set_size(egui::vec2(1000.0, 230.0));
+    settle(&mut harness);
+    let table = pane_rect(&harness);
+    let from = harness
+        .query_all_by_label("incoming")
+        .map(|n| n.rect().center())
+        .find(|at| table.contains(*at))
+        .unwrap_or_else(|| panic!("no row"));
+    let home = panel_rects(&harness, "Home")[0];
+    let foot = egui::pos2(home.center().x, 222.0);
+    press(&mut harness, from);
+    hold_at(&mut harness, from, foot);
+    for _ in 0..40 {
+        harness.step();
+    }
+    let trash = top_of(&harness, "Trash");
+    assert!(trash < 222.0, "down to the last place: {trash}");
+    let head = egui::pos2(home.center().x, home.top() + 4.0);
+    hold_at(&mut harness, foot, head);
+    for _ in 0..40 {
+        harness.step();
+    }
+    let top = top_of(&harness, "Home");
+    assert!(
+        (top - home.top()).abs() < home.height() + 0.6,
+        "back: {top}"
+    );
+    let before = places(&harness);
+    // Over the title row: not the list any more.
+    let above = egui::pos2(home.center().x, 6.0);
+    hold_at(&mut harness, head, above);
+    release(&mut harness, above);
+    settle(&mut harness);
+    assert_eq!(places(&harness), before);
+}
+
+/// The menu of *Connect…* stays with its row when a drive appears above it
+/// meanwhile, and the keyboard is not lost to a menu nobody sees.
+#[test]
+fn the_menu_of_connect_stays_open_when_a_drive_appears() {
+    let dir = tree();
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let stick = |name: &str| platform::UnmountedVolume {
+        name: name.into(),
+        device: format!("/dev/{name}"),
+        kind: platform::VolumeKind::Removable,
+        fs_type: "vfat".into(),
+        size: Some(32 << 30),
+    };
+    fake.set_unmounted(vec![stick("ONE")]);
+    let extensions: Vec<Arc<dyn Extension>> = vec![Arc::new(ext_vfs_s3::S3Extension::new())];
+    let mut harness = harness_with(dir.path(), &fake.config_dir(), fake.clone(), extensions);
+    assert!(step_until(&mut harness, Duration::from_secs(6), |h| {
+        !panel_rects(h, "ONE").is_empty()
+    }));
+    click_row(&mut harness, "Connect…", egui::PointerButton::Primary);
+    harness.step();
+    harness.get_by_label("Amazon S3");
+    fake.set_unmounted(vec![stick("ONE"), stick("TWO")]);
+    assert!(step_until(&mut harness, Duration::from_secs(6), |h| {
+        !panel_rects(h, "TWO").is_empty()
+    }));
+    harness.step();
+    harness.get_by_label("Amazon S3");
+    harness.key_press(egui::Key::Escape);
+    harness.step();
+    harness.step();
+    assert!(harness.query_by_label("Amazon S3").is_none());
+    assert!(!egui::Popup::is_any_open(&harness.ctx), "nothing is open");
 }

@@ -13,7 +13,7 @@
 //! row under its [`Category`]; the [`KeyMap`] keeps that order, which
 //! decides what a chord bound twice runs.
 
-use ext::{ActionId, Key, Modifiers, Registry, Shortcut};
+use ext::{ActionId, Key, Modifiers, Registry, Shortcut, t};
 use model::{Column, Settings};
 use types::ExtId;
 
@@ -49,6 +49,8 @@ pub enum Intent {
     FocusPath,
     /// List the location again.
     Refresh,
+    /// Count what is in the selected folders, for the Size column.
+    CalculateSize,
     /// The command palette.
     Palette,
     /// Quick open by name (not in 0.1).
@@ -61,6 +63,8 @@ pub enum Intent {
     ToggleFocused,
     /// Preview pane: play or pause the media it shows.
     PreviewPlay,
+    /// The context menu of the selection, or of the folder.
+    ContextMenu,
     /// Clear the selection, or the filter when one is set.
     Escape,
     /// System properties of the selection.
@@ -75,8 +79,10 @@ pub enum Intent {
     CloseTab,
     /// Reopen the most recently closed tab.
     ReopenTab,
-    /// A new tab next to the current one at the same location.
+    /// A copy of the tab next to it.
     DuplicateTab,
+    /// A copy of the tab in a new window.
+    DuplicateTabToWindow,
     /// The next tab in the pane.
     NextTab,
     /// The previous tab in the pane.
@@ -93,8 +99,14 @@ pub enum Intent {
     SplitDown,
     /// Focus the pane in that direction.
     FocusPane(Direction),
-    /// Close every other tab in the pane.
+    /// Close every other tab of the window.
     CloseOtherTabs,
+    /// Close the tabs to the left of the tab.
+    CloseTabsLeft,
+    /// Close the tabs to the right of the tab.
+    CloseTabsRight,
+    /// Close every tab of the window, leaving one at Home.
+    CloseAllTabs,
     /// Focus the filter.
     Filter,
     /// Hidden files on or off.
@@ -133,6 +145,8 @@ pub enum Intent {
     SizeColumns,
     /// Sort by a column; a second time reverses.
     Sort(Column),
+    /// Show the rows under headers for this column.
+    GroupBy(Column),
     /// Back to the flat list.
     ClearGrouping,
     /// Full screen on or off.
@@ -186,10 +200,10 @@ pub struct IntentSpec {
     pub intent: Intent,
     /// Stable id, the key in `Settings::shortcuts`.
     pub id: &'static str,
-    /// Text for menus, the palette and the shortcuts screen.
+    /// The Fluent key of its name, which [`name`](Self::name) reads.
     pub label: &'static str,
-    /// The spec table the row comes from.
-    pub group: &'static str,
+    /// The category it is filed under.
+    pub category: Category,
     /// Default bindings in the spec's text form.
     pub defaults: &'static [&'static str],
 }
@@ -198,279 +212,371 @@ const fn spec(
     intent: Intent,
     id: &'static str,
     label: &'static str,
-    group: &'static str,
+    category: Category,
     defaults: &'static [&'static str],
 ) -> IntentSpec {
     IntentSpec {
         intent,
         id,
         label,
-        group,
+        category,
         defaults,
     }
 }
 
-const NAV: &str = "Navigation";
-const SEL: &str = "Selection";
-const OPS: &str = "File operations";
-const TABS: &str = "Tabs and panes";
-const VIEW: &str = "View";
-const WINDOW: &str = "Window";
-const LIST: &str = "List";
-/// The preview pane's own table: bound while the Preview tab has the
-/// focus, where its rows win over the list's.
-pub const PREVIEW: &str = "Preview pane";
+const NAV: Category = Category::Navigation;
+const SEL: Category = Category::Selection;
+const OPS: Category = Category::FileOperations;
+const PANES: Category = Category::Panes;
+const VIEW: Category = Category::View;
+const SEARCH: Category = Category::Search;
+const PREVIEW: Category = Category::Preview;
+const LIST: Category = Category::List;
 
-/// A shortcut as the user reads it in a menu or a hint: the canonical
-/// text with `Mod` written as the platform's key, *Ctrl* or *Cmd*
-/// (SPEC.md *Keyboard shortcuts*). The keymap file keeps `Mod`.
+/// A shortcut as the user reads it in a menu or a hint: the names of its
+/// keys in the chosen language, with `Mod` written as the platform's key,
+/// *Ctrl* or *Cmd* (SPEC.md *Keyboard shortcuts*). The keymap file keeps
+/// [`Shortcut::text`], with `Mod` and the English names.
 #[must_use]
 pub fn spelled(shortcut: Shortcut) -> String {
-    let text = shortcut.text();
-    match text.strip_prefix("Mod+") {
-        Some(rest) => format!("{}+{rest}", platform::MOD_KEY),
-        None => text,
+    names(shortcut).join("+")
+}
+
+/// The names of a shortcut's keys as [`spelled`] joins them, the modifiers
+/// first.
+pub(crate) fn names(shortcut: Shortcut) -> Vec<String> {
+    let mut names = Vec::new();
+    if shortcut.modifiers.contains(Modifiers::MOD) {
+        names.push(match platform::MOD_KEY {
+            "Ctrl" => t!("key-ctrl"),
+            other => other.to_owned(),
+        });
     }
+    if shortcut.modifiers.contains(Modifiers::SHIFT) {
+        names.push(t!("key-shift"));
+    }
+    if shortcut.modifiers.contains(Modifiers::ALT) {
+        names.push(t!("key-alt"));
+    }
+    names.push(match shortcut.key {
+        Key::Char('+') => t!("key-plus"),
+        Key::Char('-') => t!("key-minus"),
+        Key::Char(c) => c.to_ascii_uppercase().to_string(),
+        Key::F(n) => format!("F{n}"),
+        Key::Enter => t!("key-enter"),
+        Key::Escape => t!("key-escape"),
+        Key::Tab => t!("key-tab"),
+        Key::Backspace => t!("key-backspace"),
+        Key::Delete => t!("key-delete"),
+        Key::Insert => t!("key-insert"),
+        Key::Home => t!("key-home"),
+        Key::End => t!("key-end"),
+        Key::PageUp => t!("key-page-up"),
+        Key::PageDown => t!("key-page-down"),
+        Key::Up => t!("key-up"),
+        Key::Down => t!("key-down"),
+        Key::Left => t!("key-left"),
+        Key::Right => t!("key-right"),
+        Key::Space => t!("key-space"),
+    });
+    names
 }
 
 /// Every intent the UI handles itself, with the spec's default bindings.
 /// File operations are not here: they come from the action registry.
 pub const UI_INTENTS: &[IntentSpec] = &[
-    spec(Intent::Open, "nav.open", "Open", NAV, &["Enter"]),
+    spec(Intent::Open, "nav.open", "open", NAV, &["Enter"]),
     spec(
         Intent::Back,
         "nav.back",
-        "Back",
+        "pane-back",
         NAV,
         &["Backspace", "Alt+Left"],
     ),
     spec(
         Intent::Forward,
         "nav.forward",
-        "Forward",
+        "pane-forward",
         NAV,
         &["Alt+Right"],
     ),
     spec(
         Intent::Parent,
         "nav.parent",
-        "Go to parent",
+        "command-go-to-parent",
         NAV,
         &["Alt+Up"],
     ),
     spec(
         Intent::Root,
         "nav.root",
-        "Go to root",
+        "command-go-to-root",
         NAV,
         &["Mod+Shift+Home"],
     ),
     spec(
         Intent::FocusPath,
         "nav.path",
-        "Focus the path bar",
+        "command-focus-path-bar",
         NAV,
         &["Mod+L"],
     ),
     spec(
         Intent::Refresh,
         "nav.refresh",
-        "Refresh",
+        "menu-refresh",
         NAV,
         &["F5", "Mod+R"],
     ),
     spec(
         Intent::Palette,
         "nav.palette",
-        "Search commands",
-        NAV,
+        "command-search-commands",
+        SEARCH,
         &["Mod+Shift+P"],
     ),
     spec(
         Intent::QuickOpen,
         "nav.quick_open",
-        "Search by name",
-        NAV,
+        "command-search-by-name",
+        SEARCH,
         &["Mod+P"],
     ),
-    spec(Intent::SelectAll, "sel.all", "Select all", SEL, &["Mod+A"]),
+    spec(
+        Intent::SelectAll,
+        "sel.all",
+        "menu-select-all",
+        SEL,
+        &["Mod+A"],
+    ),
     spec(
         Intent::InvertSelection,
         "sel.invert",
-        "Invert selection",
+        "command-invert-selection",
         SEL,
         &["Mod+Shift+A"],
     ),
     spec(
         Intent::ToggleFocused,
         "sel.toggle",
-        "Toggle selection of the focused entry",
+        "command-toggle-focused",
         SEL,
         &["Space"],
+    ),
+    // The key a keyboard has for it, Menu, opens it as well; it is not one
+    // of the keys a shortcut can be bound to.
+    spec(
+        Intent::ContextMenu,
+        "sel.menu",
+        "command-context-menu",
+        SEL,
+        &["Shift+F10"],
     ),
     spec(
         Intent::PreviewPlay,
         "preview.play",
-        "Play / pause media",
+        "command-play-pause",
         PREVIEW,
         &["Space"],
     ),
     spec(
         Intent::Escape,
         "sel.escape",
-        "Clear selection / close filter",
+        "command-clear-selection",
         SEL,
         &["Escape"],
     ),
     spec(
         Intent::Inspect,
         "ops.inspect",
-        "Inspect",
+        "command-inspect",
         OPS,
         &["Mod+I", "Alt+Enter"],
     ),
-    spec(Intent::Undo, "ops.undo", "Undo", OPS, &["Mod+Z"]),
+    spec(Intent::Undo, "ops.undo", "command-undo", OPS, &["Mod+Z"]),
     spec(
         Intent::Redo,
         "ops.redo",
-        "Redo",
+        "command-redo",
         OPS,
         &["Mod+Shift+Z", "Mod+Y"],
     ),
-    spec(Intent::NewTab, "tabs.new", "New tab", TABS, &["Mod+T"]),
+    spec(
+        Intent::NewTab,
+        "tabs.new",
+        "shell-new-tab",
+        PANES,
+        &["Mod+T"],
+    ),
     spec(
         Intent::CloseTab,
         "tabs.close",
-        "Close tab",
-        TABS,
+        "shell-close-tab",
+        PANES,
         &["Mod+W"],
     ),
     spec(
         Intent::ReopenTab,
         "tabs.reopen",
-        "Reopen closed tab",
-        TABS,
+        "menu-reopen-closed-tab",
+        PANES,
         &["Mod+Shift+T"],
     ),
     spec(
         Intent::DuplicateTab,
         "tabs.duplicate",
-        "Duplicate tab",
-        TABS,
+        "menu-duplicate-tab",
+        PANES,
         &["Mod+Shift+D"],
+    ),
+    // This one and the three that close tabs to a side or all of them have
+    // no binding in the spec's table.
+    spec(
+        Intent::DuplicateTabToWindow,
+        "tabs.duplicate_to_window",
+        "menu-duplicate-tab-to-window",
+        PANES,
+        &[],
     ),
     spec(
         Intent::NextTab,
         "tabs.next",
-        "Next tab",
-        TABS,
+        "command-next-tab",
+        PANES,
         &["Mod+Tab", "Mod+PageDown"],
     ),
     spec(
         Intent::PrevTab,
         "tabs.prev",
-        "Previous tab",
-        TABS,
+        "command-previous-tab",
+        PANES,
         &["Mod+Shift+Tab", "Mod+PageUp"],
     ),
-    spec(Intent::Tab(1), "tabs.1", "Tab 1", TABS, &["Mod+1"]),
-    spec(Intent::Tab(2), "tabs.2", "Tab 2", TABS, &["Mod+2"]),
-    spec(Intent::Tab(3), "tabs.3", "Tab 3", TABS, &["Mod+3"]),
-    spec(Intent::Tab(4), "tabs.4", "Tab 4", TABS, &["Mod+4"]),
-    spec(Intent::Tab(5), "tabs.5", "Tab 5", TABS, &["Mod+5"]),
-    spec(Intent::Tab(6), "tabs.6", "Tab 6", TABS, &["Mod+6"]),
-    spec(Intent::Tab(7), "tabs.7", "Tab 7", TABS, &["Mod+7"]),
-    spec(Intent::Tab(8), "tabs.8", "Tab 8", TABS, &["Mod+8"]),
-    spec(Intent::Tab(9), "tabs.9", "Tab 9", TABS, &["Mod+9"]),
+    spec(Intent::Tab(1), "tabs.1", "command-tab", PANES, &["Mod+1"]),
+    spec(Intent::Tab(2), "tabs.2", "command-tab", PANES, &["Mod+2"]),
+    spec(Intent::Tab(3), "tabs.3", "command-tab", PANES, &["Mod+3"]),
+    spec(Intent::Tab(4), "tabs.4", "command-tab", PANES, &["Mod+4"]),
+    spec(Intent::Tab(5), "tabs.5", "command-tab", PANES, &["Mod+5"]),
+    spec(Intent::Tab(6), "tabs.6", "command-tab", PANES, &["Mod+6"]),
+    spec(Intent::Tab(7), "tabs.7", "command-tab", PANES, &["Mod+7"]),
+    spec(Intent::Tab(8), "tabs.8", "command-tab", PANES, &["Mod+8"]),
+    spec(Intent::Tab(9), "tabs.9", "command-tab", PANES, &["Mod+9"]),
     spec(
         Intent::MoveTabLeft,
         "tabs.move_left",
-        "Move tab left",
-        TABS,
+        "command-move-tab-left",
+        PANES,
         &["Mod+Shift+PageUp"],
     ),
     spec(
         Intent::MoveTabRight,
         "tabs.move_right",
-        "Move tab right",
-        TABS,
+        "command-move-tab-right",
+        PANES,
         &["Mod+Shift+PageDown"],
     ),
     spec(
         Intent::SplitRight,
         "tabs.split_right",
-        "Split right",
-        TABS,
+        "command-split-right",
+        PANES,
         &["Mod+\\"],
     ),
     spec(
         Intent::SplitDown,
         "tabs.split_down",
-        "Split down",
-        TABS,
+        "command-split-down",
+        PANES,
         &["Mod+Shift+\\"],
     ),
     spec(
         Intent::FocusPane(Direction::Left),
         "tabs.focus_left",
-        "Focus pane to the left",
-        TABS,
+        "command-focus-pane-left",
+        PANES,
         &["Mod+Alt+Left"],
     ),
     spec(
         Intent::FocusPane(Direction::Right),
         "tabs.focus_right",
-        "Focus pane to the right",
-        TABS,
+        "command-focus-pane-right",
+        PANES,
         &["Mod+Alt+Right"],
     ),
     spec(
         Intent::FocusPane(Direction::Up),
         "tabs.focus_up",
-        "Focus pane above",
-        TABS,
+        "command-focus-pane-above",
+        PANES,
         &["Mod+Alt+Up"],
     ),
     spec(
         Intent::FocusPane(Direction::Down),
         "tabs.focus_down",
-        "Focus pane below",
-        TABS,
+        "command-focus-pane-below",
+        PANES,
         &["Mod+Alt+Down"],
     ),
     spec(
         Intent::CloseOtherTabs,
         "tabs.close_others",
-        "Close other tabs",
-        TABS,
+        "menu-close-other-tabs",
+        PANES,
         &["Mod+Shift+W"],
     ),
-    spec(Intent::Filter, "view.filter", "Filter", VIEW, &["Mod+F"]),
+    spec(
+        Intent::CloseTabsLeft,
+        "tabs.close_left",
+        "menu-close-tabs-left",
+        PANES,
+        &[],
+    ),
+    spec(
+        Intent::CloseTabsRight,
+        "tabs.close_right",
+        "menu-close-tabs-right",
+        PANES,
+        &[],
+    ),
+    spec(
+        Intent::CloseAllTabs,
+        "tabs.close_all",
+        "menu-close-all-tabs",
+        PANES,
+        &[],
+    ),
+    spec(
+        Intent::Filter,
+        "view.filter",
+        "footer-filter",
+        SEARCH,
+        &["Mod+F"],
+    ),
     spec(
         Intent::ToggleHidden,
         "view.hidden",
-        "Toggle hidden files",
+        "command-toggle-hidden",
         VIEW,
         &["Mod+H"],
     ),
     spec(
         Intent::ToggleTimeline,
         "view.timeline",
-        "Toggle timeline",
+        "timeline-toggle",
         VIEW,
         &[],
     ),
     spec(
         Intent::ToggleSystem,
         "view.system",
-        "Toggle system files",
+        "command-toggle-system",
         VIEW,
         &["Mod+Shift+H"],
     ),
     spec(
         Intent::ToggleExtensions,
         "view.extensions",
-        "Toggle file extensions",
+        "command-toggle-extensions",
         VIEW,
         &["Mod+E"],
     ),
@@ -480,248 +586,302 @@ pub const UI_INTENTS: &[IntentSpec] = &[
     spec(
         Intent::ToggleFlatten,
         "view.flatten",
-        "Toggle flatten subfolders",
+        "command-toggle-flatten",
         VIEW,
         &[],
     ),
     spec(
         Intent::ToggleSubtree,
         "view.subtree",
-        "Search in subdirectories",
-        VIEW,
+        "command-search-subdirectories",
+        SEARCH,
         &["Mod+Shift+F"],
     ),
     spec(
         Intent::ToggleInspector,
         "view.inspector",
-        "Toggle preview pane",
+        "shell-toggle-preview-pane",
         VIEW,
         &["Mod+Shift+I"],
     ),
     spec(
         Intent::Settings,
         "view.settings",
-        "Settings",
+        "settings",
         VIEW,
         &["Mod+,"],
     ),
     spec(
         Intent::Shortcuts,
         "view.shortcuts",
-        "Keyboard shortcuts",
+        "keyboard-shortcuts",
         VIEW,
         &[],
     ),
-    spec(Intent::Extensions, "view.plugins", "Extensions", VIEW, &[]),
+    spec(Intent::Extensions, "view.plugins", "extensions", VIEW, &[]),
     spec(
         Intent::ViewList,
         "view.list",
-        "List view",
+        "command-view-list",
         VIEW,
         &["Mod+Shift+1"],
     ),
     spec(
         Intent::ViewDetails,
         "view.details",
-        "Details view",
+        "command-view-details",
         VIEW,
         &["Mod+Shift+2"],
     ),
     spec(
         Intent::ViewTree,
         "view.tree",
-        "Tree view",
+        "command-view-tree",
         VIEW,
         &["Mod+Shift+3"],
     ),
     spec(
         Intent::ViewIcons,
         "view.icons",
-        "Icons view",
+        "command-view-icons",
         VIEW,
         &["Mod+Shift+4"],
     ),
     spec(
         Intent::IconSizeUp,
         "view.icons_larger",
-        "Larger icons",
+        "command-larger-icons",
         VIEW,
         &["Mod+Plus"],
     ),
     spec(
         Intent::IconSizeDown,
         "view.icons_smaller",
-        "Smaller icons",
+        "command-smaller-icons",
         VIEW,
         &["Mod+Minus"],
     ),
     spec(
+        Intent::CalculateSize,
+        "view.calculate_size",
+        "menu-calculate-size",
+        VIEW,
+        &[],
+    ),
+    spec(
         Intent::SizeColumns,
         "view.size_columns",
-        "Size columns to fit",
+        "command-size-columns",
         VIEW,
         &["Mod+Shift+R"],
     ),
     spec(
         Intent::Sort(Column::Name),
         "view.sort_name",
-        "Sort by name",
+        "command-sort-name",
         VIEW,
         &["Mod+Alt+N"],
     ),
     spec(
         Intent::Sort(Column::Size),
         "view.sort_size",
-        "Sort by size",
+        "command-sort-size",
         VIEW,
         &["Mod+Alt+S"],
     ),
     spec(
         Intent::Sort(Column::Modified),
         "view.sort_modified",
-        "Sort by modified",
+        "command-sort-modified",
         VIEW,
         &["Mod+Alt+M"],
     ),
     spec(
         Intent::Sort(Column::Type),
         "view.sort_type",
-        "Sort by type",
+        "command-sort-type",
         VIEW,
         &["Mod+Alt+T"],
     ),
     spec(
+        Intent::GroupBy(Column::Name),
+        "view.group_name",
+        "command-group-name",
+        VIEW,
+        &[],
+    ),
+    spec(
+        Intent::GroupBy(Column::Size),
+        "view.group_size",
+        "command-group-size",
+        VIEW,
+        &[],
+    ),
+    spec(
+        Intent::GroupBy(Column::Created),
+        "view.group_created",
+        "command-group-created",
+        VIEW,
+        &[],
+    ),
+    spec(
+        Intent::GroupBy(Column::Modified),
+        "view.group_modified",
+        "command-group-modified",
+        VIEW,
+        &[],
+    ),
+    spec(
+        Intent::GroupBy(Column::Type),
+        "view.group_type",
+        "command-group-type",
+        VIEW,
+        &[],
+    ),
+    spec(
         Intent::ClearGrouping,
         "view.clear_grouping",
-        "Clear grouping",
+        "command-clear-grouping",
         VIEW,
         &["Mod+Alt+G"],
     ),
     spec(
         Intent::Fullscreen,
         "window.fullscreen",
-        "Full screen",
-        WINDOW,
+        "command-full-screen",
+        PANES,
         &["F11"],
     ),
-    spec(Intent::Quit, "window.quit", "Quit", WINDOW, &["Mod+Q"]),
+    spec(
+        Intent::Quit,
+        "window.quit",
+        "command-quit",
+        PANES,
+        &["Mod+Q"],
+    ),
     spec(
         Intent::NewWindow,
         "window.new",
-        "New window",
-        WINDOW,
+        "menu-new-window",
+        PANES,
         &["Mod+N"],
     ),
     spec(
         Intent::SaveLayout,
         "window.save_layout",
-        "Save layout as…",
-        WINDOW,
+        "menu-save-layout-as",
+        PANES,
         &[],
     ),
     spec(
         Intent::LastSession,
         "window.last_session",
-        "Continue where I left off",
-        WINDOW,
+        "continue-where-i-left-off",
+        PANES,
         &[],
     ),
     spec(
         Intent::ToggleSidePanel,
         "window.side_panel",
-        "Toggle side panel",
-        WINDOW,
+        "shell-toggle-side-panel",
+        PANES,
         &["Mod+B"],
     ),
-    spec(Intent::CursorUp, "list.up", "Cursor up", LIST, &["Up"]),
+    spec(
+        Intent::CursorUp,
+        "list.up",
+        "command-cursor-up",
+        LIST,
+        &["Up"],
+    ),
     spec(
         Intent::CursorLeft,
         "list.left",
-        "Cursor one column left",
+        "command-cursor-left",
         LIST,
         &["Left"],
     ),
     spec(
         Intent::CursorRight,
         "list.right",
-        "Cursor one column right",
+        "command-cursor-right",
         LIST,
         &["Right"],
     ),
     spec(
         Intent::CursorDown,
         "list.down",
-        "Cursor down",
+        "command-cursor-down",
         LIST,
         &["Down"],
     ),
     spec(
         Intent::CursorPageUp,
         "list.page_up",
-        "Cursor page up",
+        "command-cursor-page-up",
         LIST,
         &["PageUp"],
     ),
     spec(
         Intent::CursorPageDown,
         "list.page_down",
-        "Cursor page down",
+        "command-cursor-page-down",
         LIST,
         &["PageDown"],
     ),
     spec(
         Intent::CursorHome,
         "list.home",
-        "Cursor to first",
+        "command-cursor-first",
         LIST,
         &["Home"],
     ),
     spec(
         Intent::CursorEnd,
         "list.end",
-        "Cursor to last",
+        "command-cursor-last",
         LIST,
         &["End"],
     ),
     spec(
         Intent::ExtendUp,
         "list.extend_up",
-        "Extend selection up",
+        "command-extend-up",
         LIST,
         &["Shift+Up"],
     ),
     spec(
         Intent::ExtendDown,
         "list.extend_down",
-        "Extend selection down",
+        "command-extend-down",
         LIST,
         &["Shift+Down"],
     ),
     spec(
         Intent::ExtendPageUp,
         "list.extend_page_up",
-        "Extend selection a page up",
+        "command-extend-page-up",
         LIST,
         &["Shift+PageUp"],
     ),
     spec(
         Intent::ExtendPageDown,
         "list.extend_page_down",
-        "Extend selection a page down",
+        "command-extend-page-down",
         LIST,
         &["Shift+PageDown"],
     ),
     spec(
         Intent::ExtendHome,
         "list.extend_home",
-        "Extend selection to first",
+        "command-extend-first",
         LIST,
         &["Shift+Home"],
     ),
     spec(
         Intent::ExtendEnd,
         "list.extend_end",
-        "Extend selection to last",
+        "command-extend-last",
         LIST,
         &["Shift+End"],
     ),
@@ -776,7 +936,8 @@ pub enum Category {
     /// Search: the search box in both its modes, the filter and the
     /// search in subdirectories.
     Search,
-    /// The preview pane's own table.
+    /// The preview pane's own table: bound while the Preview tab has the
+    /// focus, where its rows win over the list's.
     Preview,
     /// The list's cursor keys: bound, and rebound in the file, but not
     /// listed in the dialogue.
@@ -787,6 +948,8 @@ pub enum Category {
         id: ExtId,
         /// Its name, as its manifest gives it.
         name: &'static str,
+        /// The name of its icon, as its manifest gives it.
+        icon: &'static str,
     },
 }
 
@@ -804,26 +967,13 @@ const BUILT_IN: [Category; 8] = [
 ];
 
 impl IntentSpec {
-    /// The category the row is filed under: its table's, with the window
-    /// commands among *Panes & tabs* and the search commands — the search
-    /// box in both modes, the filter, the search in subdirectories —
-    /// under *Search*.
+    /// Its name for the palette and the Keyboard shortcuts dialogue, in
+    /// the language in use.
     #[must_use]
-    pub fn category(&self) -> Category {
+    pub fn name(&self) -> String {
         match self.intent {
-            Intent::Palette | Intent::QuickOpen | Intent::Filter | Intent::ToggleSubtree => {
-                return Category::Search;
-            }
-            _ => {}
-        }
-        match self.group {
-            NAV => Category::Navigation,
-            SEL => Category::Selection,
-            OPS => Category::FileOperations,
-            TABS | WINDOW => Category::Panes,
-            VIEW => Category::View,
-            PREVIEW => Category::Preview,
-            _ => Category::List,
+            Intent::Tab(number) => t!(self.label, number = number),
+            _ => t!(self.label),
         }
     }
 }
@@ -834,7 +984,8 @@ impl IntentSpec {
 pub struct Row {
     /// The intent.
     pub intent: Intent,
-    /// Its name: the action's label, or the table row's.
+    /// Its name: the action's label, or the table row's, in the language in
+    /// use.
     pub label: String,
     /// The category it is filed under.
     pub category: Category,
@@ -845,25 +996,19 @@ pub struct Row {
 /// Every intent that takes a shortcut, in the order of the Keyboard
 /// shortcuts dialogue's list: Rick's own categories first — the kernel's
 /// actions at the head of *File operations* — then the plugins' actions,
-/// plugin by plugin in the order of their names. `plugin_of` gives the id
-/// and the name of the plugin that registered an action, `None` for the
+/// plugin by plugin in the order of their names. `plugin_of` gives the
+/// category of the plugin that registered an action, `None` for the
 /// kernel's own, so an action is filed under its plugin and nowhere else.
 #[must_use]
-pub fn rows(
-    registry: &Registry,
-    plugin_of: &dyn Fn(ActionId) -> Option<(ExtId, &'static str)>,
-) -> Vec<Row> {
+pub fn rows(registry: &Registry, plugin_of: &dyn Fn(ActionId) -> Option<Category>) -> Vec<Row> {
     let mut core = Vec::new();
     let mut plugins = Vec::new();
     for action in registry.actions() {
         let plugin = plugin_of(action.id());
         let row = Row {
             intent: Intent::Action(action.id()),
-            label: action.label(),
-            category: plugin.map_or(Category::FileOperations, |(id, name)| Category::Plugin {
-                id,
-                name,
-            }),
+            label: action.label().get(),
+            category: plugin.unwrap_or(Category::FileOperations),
             defaults: action.default_shortcut().into_iter().collect(),
         };
         if plugin.is_some() {
@@ -880,10 +1025,10 @@ pub fn rows(
         rows.extend(
             UI_INTENTS
                 .iter()
-                .filter(|spec| spec.category() == category)
+                .filter(|spec| spec.category == category)
                 .map(|spec| Row {
                     intent: spec.intent,
-                    label: spec.label.to_owned(),
+                    label: spec.name(),
                     category,
                     defaults: spec
                         .defaults
@@ -894,8 +1039,10 @@ pub fn rows(
         );
     }
     // By name, and as registered within a plugin.
-    plugins.sort_by_key(|row| match row.category {
-        Category::Plugin { id, name } => (name.to_lowercase(), id),
+    plugins.sort_by_cached_key(|row| match row.category {
+        Category::Plugin { id, name, .. } => {
+            (crate::plugin_text::name(id.0, name).to_lowercase(), id)
+        }
         _ => (String::new(), ExtId("")),
     });
     rows.append(&mut plugins);
@@ -909,7 +1056,11 @@ pub fn rows(
 pub fn rows_of(app: &app::App) -> Vec<Row> {
     rows(app.registry(), &|action| {
         app.action_extension(action)
-            .map(|manifest| (manifest.id, manifest.name))
+            .map(|manifest| Category::Plugin {
+                id: manifest.id,
+                name: manifest.name,
+                icon: manifest.icon,
+            })
     })
 }
 
@@ -928,7 +1079,9 @@ pub struct Binding {
 /// Whether an intent is a row of the Preview pane table.
 #[must_use]
 pub fn is_preview(intent: Intent) -> bool {
-    intent.spec().is_some_and(|s| s.group == PREVIEW)
+    intent
+        .spec()
+        .is_some_and(|s| s.category == Category::Preview)
 }
 
 /// The live shortcut table: defaults with the user's rebindings applied.
@@ -1227,7 +1380,21 @@ mod tests {
     }
 
     #[test]
+    fn every_row_has_an_english_name() {
+        crate::english();
+        for spec in UI_INTENTS {
+            // A key without a message comes back as itself.
+            assert_ne!(spec.name(), spec.label, "{}", spec.id);
+        }
+        assert_eq!(
+            Intent::Tab(3).spec().map(IntentSpec::name).as_deref(),
+            Some("Tab 3")
+        );
+    }
+
+    #[test]
     fn settings_rebind_and_unbind() {
+        crate::english();
         let registry = Registry::new();
         let mut settings = Settings::default();
         let map = KeyMap::new(&registry, &settings);
@@ -1259,6 +1426,7 @@ mod tests {
 
     #[test]
     fn a_hint_spells_mod_as_the_platform_s_key() {
+        crate::english();
         let key = |text: &str| -> Shortcut { text.parse().unwrap_or_else(|e| panic!("{e}")) };
         let name = platform::MOD_KEY;
         assert!(name == "Ctrl" || name == "Cmd", "{name}");
@@ -1269,6 +1437,47 @@ mod tests {
         assert_eq!(spelled(key("Alt+Left")), "Alt+Left");
         assert_eq!(spelled(key("F2")), "F2");
         assert_eq!(key("Mod+N").text(), "Mod+N");
+        // In English every other key is spelled as the keymap writes it.
+        for text in [
+            "Shift+Alt+Up",
+            "Down",
+            "Right",
+            "Plus",
+            "Alt+Minus",
+            "Enter",
+            "Escape",
+            "Tab",
+            "Backspace",
+            "Delete",
+            "Insert",
+            "Home",
+            "End",
+            "PageUp",
+            "PageDown",
+            "Space",
+        ] {
+            assert_eq!(spelled(key(text)), text);
+        }
+    }
+
+    #[test]
+    fn a_hint_has_the_german_names_of_the_keys() {
+        if !crate::german("keys::tests::a_hint_has_the_german_names_of_the_keys") {
+            return;
+        }
+        let key = |text: &str| -> Shortcut { text.parse().unwrap_or_else(|e| panic!("{e}")) };
+        let name = match platform::MOD_KEY {
+            "Ctrl" => "Strg",
+            other => other,
+        };
+        let home = key("Mod+Shift+Home");
+        assert_eq!(names(home), [name, "Umschalt", "Pos1"]);
+        assert_eq!(spelled(home), format!("{name}+Umschalt+Pos1"));
+        assert_eq!(spelled(key("Alt+Left")), "Alt+Links");
+        assert_eq!(names(key("Shift+PageUp")), ["Umschalt", "Bild auf"]);
+        assert_eq!(spelled(key("Backspace")), "Rücktaste");
+        // The keymap keeps the names it is read by.
+        assert_eq!(home.text(), "Mod+Shift+Home");
     }
 
     /// An action for the table: an id, a default chord, a label.
@@ -1278,8 +1487,8 @@ mod tests {
         fn id(&self) -> ActionId {
             ActionId(self.0)
         }
-        fn label(&self) -> String {
-            self.0.to_owned()
+        fn label(&self) -> ext::Text {
+            ext::Text(self.0)
         }
         fn group(&self) -> ext::ActionGroup {
             ext::ActionGroup::Core
@@ -1302,7 +1511,7 @@ mod tests {
 
     /// A registry with the kernel's `core.copy` and two plugins' actions,
     /// and who registered which.
-    fn with_plugins() -> (Registry, impl Fn(ActionId) -> Option<(ExtId, &'static str)>) {
+    fn with_plugins() -> (Registry, impl Fn(ActionId) -> Option<Category>) {
         let mut registry = Registry::new();
         // Registered before the kernel's own, to show that the order of
         // the list does not follow it.
@@ -1310,9 +1519,16 @@ mod tests {
         registry.action(std::sync::Arc::new(Act("core.copy", Some("Mod+C"))));
         registry.action(std::sync::Arc::new(Act("git.commit", None)));
         registry.action(std::sync::Arc::new(Act("git.push", Some("Mod+T"))));
-        let plugin_of = |action: ActionId| match action.0.split_once('.') {
-            Some(("git", _)) => Some((ExtId("git"), "Git")),
-            Some(("zip", _)) => Some((ExtId("action-zip"), "archives")),
+        let plugin = |id, name, icon| {
+            Some(Category::Plugin {
+                id: ExtId(id),
+                name,
+                icon,
+            })
+        };
+        let plugin_of = move |action: ActionId| match action.0.split_once('.') {
+            Some(("git", _)) => plugin("git", "Git", "GIT_BRANCH"),
+            Some(("zip", _)) => plugin("action-zip", "archives", "FILE_ARCHIVE"),
             _ => None,
         };
         (registry, plugin_of)
@@ -1345,6 +1561,7 @@ mod tests {
         let git = Category::Plugin {
             id: ExtId("git"),
             name: "Git",
+            icon: "GIT_BRANCH",
         };
         assert_eq!(category("git.commit"), git);
         assert_eq!(category("git.push"), git);

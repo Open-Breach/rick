@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use ext::t;
 use serde::{Deserialize, Serialize};
 use types::{Location, ProviderId};
 
@@ -57,6 +58,46 @@ pub enum DateFormat {
 impl DateFormat {
     /// The four formats, in the order the settings list them.
     pub const ALL: [Self; 4] = [Self::SmartTime, Self::Smart, Self::Iso, Self::System];
+}
+
+/// A key whose value is one of a set of names: one Rick does not know
+/// reads as `fallback` instead of failing the whole file.
+pub(crate) fn known_or<'de, D, T>(deserializer: D, fallback: T) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Value<T> {
+        Known(T),
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(match Value::deserialize(deserializer)? {
+        Value::Known(value) => value,
+        Value::Other(_) => fallback,
+    })
+}
+
+/// [`known_or`] with the default of the type.
+fn known_or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    known_or(deserializer, T::default())
+}
+
+/// The `sort_by` key: a name that is no column reads as the name column.
+fn lenient_column<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Column, D::Error> {
+    known_or(deserializer, Column::Name)
+}
+
+/// The `sort_dir` key: anything but the two directions reads as ascending.
+fn lenient_direction<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<SortDir, D::Error> {
+    known_or(deserializer, SortDir::Ascending)
 }
 
 /// The `icon_size` key: a value that is no size reads as medium instead
@@ -272,10 +313,13 @@ pub struct Settings {
     /// Alternate the row background colour.
     pub zebra_stripes: bool,
     /// Default sort column for new tabs.
+    #[serde(deserialize_with = "lenient_column")]
     pub sort_by: Column,
     /// Default sort direction for new tabs.
+    #[serde(deserialize_with = "lenient_direction")]
     pub sort_dir: SortDir,
     /// Light, dark or system.
+    #[serde(deserialize_with = "known_or_default")]
     pub theme: Theme,
     /// *Follow system colours* (experimental, issues 339 and 362): whether
     /// Rick takes what the desktop gives of its colours, the whole theme
@@ -286,6 +330,7 @@ pub struct Settings {
     /// UI font size in points.
     pub font_size: u8,
     /// The density of the interface.
+    #[serde(deserialize_with = "known_or_default")]
     pub density: Density,
     /// The icon size chosen last, which *Icons* opens in: `small`,
     /// `medium`, `large` or `extra_large` (SPEC.md *Configuration*).
@@ -385,6 +430,7 @@ impl ConnectionEntry {
 #[serde(default)]
 pub struct Archives {
     /// What Enter and a double-click do with an archive or a disk image.
+    #[serde(deserialize_with = "known_or_default")]
     pub on_open: OnOpen,
 }
 
@@ -416,6 +462,11 @@ pub struct Plugins {
     /// Ids of the plugins never to suggest: what *Don't suggest again*
     /// writes and *Suggest again* takes back.
     pub no_suggest: Vec<String>,
+    /// The plugins of the per-user plugins folder the user allowed, by
+    /// their ids, each with the SHA-256 of its folder: one whose folder has
+    /// another is asked about again (specs/system-integration.md §9).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub allowed: BTreeMap<String, String>,
 }
 
 impl Default for Plugins {
@@ -424,6 +475,7 @@ impl Default for Plugins {
             disabled: Vec::new(),
             suggest: true,
             no_suggest: Vec::new(),
+            allowed: BTreeMap::new(),
         }
     }
 }
@@ -482,6 +534,7 @@ pub struct Drag {
     pub spring_delay_ms: u64,
     /// Where a pane that spring-loaded during a drag is left when the drag
     /// ends.
+    #[serde(deserialize_with = "known_or_default")]
     pub after: AfterDrag,
 }
 
@@ -553,6 +606,12 @@ pub fn parse_location(text: &str) -> Location {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Preview {
+    /// The share of the main area the preview pane opens at, in
+    /// thousandths: where the user last left its divider, in whichever
+    /// tab or window. Absent until the divider was dragged; the pane opens
+    /// at a third then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub share: Option<u16>,
     /// Text and code defaults.
     pub text: TextPreview,
     /// Whether the File info card is pinned, by the id of the previewer
@@ -637,11 +696,11 @@ impl Section {
 
     /// The section's title.
     #[must_use]
-    pub fn title(self) -> &'static str {
+    pub fn title(self) -> String {
         match self {
-            Self::Machine => "This Machine",
-            Self::Network => "Network",
-            Self::Cloud => "Cloud",
+            Self::Machine => t!("panel-section-machine"),
+            Self::Network => t!("panel-section-network"),
+            Self::Cloud => t!("panel-section-cloud"),
         }
     }
 
@@ -983,6 +1042,9 @@ pub enum SettingsChange {
     PreviewLineNumbers(bool),
     /// Word wrap in text previews, the new default.
     PreviewWrap(bool),
+    /// Remember the share of the main area the user gave the preview pane,
+    /// in thousandths.
+    PreviewShare(u16),
     /// Remember the widths of the columns of a previewer's table.
     PreviewColumns {
         /// The previewer's id.
@@ -1007,6 +1069,14 @@ pub enum SettingsChange {
         id: String,
         /// `false` adds it to `[plugins] disabled`, `true` removes it.
         enabled: bool,
+    },
+    /// Allow the plugin of the per-user plugins folder as it is now
+    /// (`[plugins.allowed]`); takes effect on the next start.
+    PluginAllowed {
+        /// The plugin id.
+        id: String,
+        /// The SHA-256 of its folder.
+        folder_sha256: String,
     },
     /// *Suggest plugins*: whether Rick suggests a plugin that is not there
     /// (`[plugins] suggest`).
@@ -1102,6 +1172,7 @@ impl Settings {
             SettingsChange::AfterDrag(after) => self.drag.after = after,
             SettingsChange::PreviewLineNumbers(v) => self.preview.text.line_numbers = v,
             SettingsChange::PreviewWrap(v) => self.preview.text.wrap = v,
+            SettingsChange::PreviewShare(share) => self.preview.share = Some(share),
             SettingsChange::PreviewColumns { previewer, widths } => {
                 self.preview.columns.insert(previewer, widths);
             }
@@ -1119,6 +1190,9 @@ impl Settings {
                 if !enabled {
                     self.plugins.disabled.push(id);
                 }
+            }
+            SettingsChange::PluginAllowed { id, folder_sha256 } => {
+                self.plugins.allowed.insert(id, folder_sha256);
             }
             SettingsChange::SuggestPlugins(v) => self.plugins.suggest = v,
             SettingsChange::NoSuggest { id, silenced } => {
@@ -1244,6 +1318,20 @@ mod tests {
             });
         }
         assert_eq!(changed.plugins.no_suggest, ["git"]);
+        // A plugin that is allowed is pinned under its id, one hash each.
+        for hash in ["aa", "bb"] {
+            let mut allowed = changed.clone();
+            allowed.apply(SettingsChange::PluginAllowed {
+                id: "probe".to_owned(),
+                folder_sha256: hash.to_owned(),
+            });
+            let text = toml::to_string(&allowed).unwrap_or_default();
+            assert!(
+                text.contains(&format!("[plugins.allowed]\nprobe = \"{hash}\"\n")),
+                "{text}"
+            );
+            assert_eq!(toml::from_str::<Settings>(&text).ok(), Some(allowed));
+        }
         changed.apply(SettingsChange::SuggestPlugins(false));
         let text = toml::to_string(&changed).unwrap_or_default();
         assert!(
@@ -1766,6 +1854,13 @@ mod tests {
         );
         let back: Settings = toml::from_str(&text).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(back.preview.pinned, s.preview.pinned);
+        // The pane's share is written once the user gave it one.
+        assert!(!text.contains("share"), "{text}");
+        s.apply(SettingsChange::PreviewShare(412));
+        let text = toml::to_string(&s).unwrap_or_else(|e| panic!("{e}"));
+        assert!(text.contains("[preview]\nshare = 412"), "{text}");
+        let back: Settings = toml::from_str(&text).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(back.preview.share, Some(412));
         // The widths of a previewer's table are kept by position.
         s.apply(SettingsChange::PreviewColumns {
             previewer: "preview-archive".into(),

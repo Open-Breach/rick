@@ -63,6 +63,7 @@
 //!     id: ExtId("greeter"),
 //!     name: "Greeter",
 //!     description: "",
+//!     icon: "",
 //!     version: Version::new(0, 1, 0),
 //!     api_version: API_VERSION,
 //!     requires: Capabilities::empty(),
@@ -72,6 +73,7 @@
 //!     markers: &[],
 //!     connections: &[],
 //!     commands: &[CommandSpec { name: "greet", help: "Say hello to someone" }],
+//!     permissions: &[],
 //! });
 //! let mut registry = Registry::new();
 //! registry.load(&greeter).unwrap();

@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime};
 use app::{App, Command, Event, RegistryCommand};
 use egui::{ViewportBuilder, ViewportCommand, ViewportId};
 use egui_dock::{DockArea, TabViewer};
-use ext::{ActionCtx, ActionId, Invocation, Level};
+use ext::{ActionCtx, ActionId, ActionRole, FsChange, Invocation, Level};
 use model::placement::{self, Area, Screen};
 use model::{
     Column, Density, DockTarget, Geometry, IconSize, JobState, PaneId, PanelSide, SelectionChange,
@@ -30,7 +30,7 @@ use types::{EntryId, Location};
 use crate::about::{self, AboutDialog};
 use crate::console::ConsoleUi;
 use crate::dnd::{Dnd, DragView, Source, Spring, Target, Zone};
-use crate::dock::DockSync;
+use crate::dock::{DockSync, Hand};
 use crate::extensions::ExtensionsDialog;
 use crate::host::{Ask, EguiHost};
 use crate::inline::{EditKind, RowEdit};
@@ -39,7 +39,7 @@ use crate::operations::Operations;
 use crate::preview::Previews;
 use crate::search::{Pick, SearchBox};
 use crate::shortcuts::ShortcutsScreen;
-use crate::side_panel::SidePanelState;
+use crate::side_panel::{PanelRows, SidePanelState};
 use crate::tab_row::{NEW_TAB_WIDTH, TAB_GAP};
 use crate::thumbs::Thumbnails;
 use crate::{compare, console};
@@ -64,8 +64,17 @@ pub struct TabUi {
     pub bar_clipboard: Option<String>,
     /// Focus the filter on the next frame.
     pub focus_filter: bool,
+    /// The footer's filter field in the last frame, `None` while the
+    /// filter is its icon.
+    pub(crate) filter_field: Option<egui::Rect>,
     /// Scroll this row into view on the next frame.
     pub scroll_to: Option<usize>,
+    /// The context menu the keyboard asked for, until it is open.
+    pub(crate) menu: Option<crate::menus::MenuAt>,
+    /// What the context menu open on a row or on the empty area acts on.
+    pub(crate) menu_ctx: Option<crate::menus::MenuContext>,
+    /// The list has the keyboard, no control beside it.
+    pub(crate) keyboard: bool,
     /// The toolbar's widget rectangles of the last frame by group ("left",
     /// "middle", "right"), for tests that check the layout.
     pub toolbar_rects: Vec<(&'static str, egui::Rect)>,
@@ -73,17 +82,26 @@ pub struct TabUi {
     pub toolbar_row: Option<egui::Rect>,
     /// The footer row in the last frame, for tests.
     pub footer_row: Option<egui::Rect>,
+    /// The footer's filter field in the last frame, or its icon at rest.
+    pub filter_rect: Option<egui::Rect>,
     /// The details list's column header band in the last frame, for tests.
     pub header_band: Option<egui::Rect>,
     /// The x of every boundary between two columns in the last frame, for
     /// tests.
     pub column_boundaries: Vec<f32>,
+    /// The columns of the last frame, in order, for tests.
+    pub columns: Vec<&'static str>,
+    /// The column being dragged by its title.
+    pub column_drag: Option<crate::columns::ColumnDrag>,
     /// How many rows the last frame could show, for Page Up and Down.
     pub visible_rows: usize,
     /// The List view of the last frame: how many rows a column holds and
     /// the one width of its columns, for Left and Right and for tests.
     /// `None` before the List view was drawn.
     pub list: Option<crate::views::ListGrid>,
+    /// The width of the longest date, which the date columns are sized by,
+    /// with what it was measured for.
+    pub(crate) date_width: Option<crate::views::DateWidth>,
     /// The average width of the names the List view's columns are sized
     /// by, with what it was measured for.
     pub list_names: Option<crate::views::NameWidths>,
@@ -116,21 +134,45 @@ pub struct TabUi {
     pub pending_select: Option<(Vec<u8>, Instant)>,
     /// The name being edited in place, if any.
     pub edit: Option<RowEdit>,
+    /// Where the entries were in the last frame, for the selection
+    /// rectangle: `None` while the view shows no entries of its own.
+    pub arrangement: Option<crate::marquee::Arrangement>,
+    /// The selection rectangle, while one is being drawn.
+    pub marquee: Option<crate::marquee::Marquee>,
     /// The last plain click on a row and when, for the slow second click.
     pub last_click: Option<(EntryId, f64)>,
-    /// The breadcrumbs of the location drawn last, so the filesystem is
-    /// asked where an archive begins once per location, not per frame.
-    pub crumbs: Option<(Location, Vec<paths::Crumb>)>,
+    /// The breadcrumbs of the location drawn last and the language they are
+    /// in, so the filesystem is asked where an archive begins once per
+    /// location, not per frame.
+    pub crumbs: Option<(Location, String, Vec<paths::Crumb>)>,
 }
 
 impl TabUi {
+    /// The row with the id `from` has the id `to` now: another file has
+    /// taken the place of the one it was, or has got its second name.
+    fn follow(&mut self, ctx: &egui::Context, from: EntryId, to: EntryId) {
+        for id in [&mut self.cursor, &mut self.anchor].into_iter().flatten() {
+            if *id == from {
+                *id = to;
+            }
+        }
+        if let Some(edit) = &mut self.edit {
+            edit.follow(ctx, from, to);
+        }
+    }
+
     /// The breadcrumbs of `location`, computed when it is not the one
     /// cached.
     pub fn crumbs_of(&mut self, location: &Location) -> &[paths::Crumb] {
-        if self.crumbs.as_ref().is_none_or(|(l, _)| l != location) {
-            self.crumbs = Some((location.clone(), paths::crumbs(location)));
+        let language = ext::i18n::language();
+        if self
+            .crumbs
+            .as_ref()
+            .is_none_or(|(l, said, _)| l != location || *said != language)
+        {
+            self.crumbs = Some((location.clone(), language, paths::crumbs(location)));
         }
-        self.crumbs.as_ref().map_or(&[], |(_, c)| c.as_slice())
+        self.crumbs.as_ref().map_or(&[], |(_, _, c)| c.as_slice())
     }
 
     /// The view state of a tab the model holds: a restored scroll offset
@@ -191,7 +233,7 @@ pub enum Request {
     /// again with its session.
     Restart,
     /// A suggestion was answered (specs/plugin-distribution.md §8): on
-    /// the bar, on the *No previewer* card or in a list of *Add…*.
+    /// the bar, on the *No previewer* card or in the menu of *Connect…*.
     Suggestion {
         /// The plugin's id.
         id: String,
@@ -271,6 +313,8 @@ pub enum Request {
     },
     /// Open the side panel's *Add connection…* dialogue of a provider.
     AddConnection(types::ProviderId),
+    /// Open the *Add network share* dialogue.
+    AddShare,
     /// Open the side panel's *Edit…* dialogue of a connection.
     EditConnection(types::ProviderId, String),
 }
@@ -402,6 +446,8 @@ pub struct WindowUi {
     /// The dock tree of the shown workspace.
     dock: DockSync,
     search: SearchBox,
+    /// What the open application menu is about; `None` while it is closed.
+    app_menu: Option<menus::MenuContext>,
     /// Where the Preview tab's content was in the last frame, when the
     /// window showed it.
     preview_rect: Option<egui::Rect>,
@@ -413,6 +459,8 @@ pub struct WindowUi {
     /// Rick's own window frame as the last frame drew it, if it did; around
     /// a shadow frame the window is then cleared to transparent.
     window_frame: Option<frame::Frame>,
+    /// Where the keyboard is in the side panel.
+    panel_rows: PanelRows,
     /// Drag and drop of entries.
     dnd: Dnd,
     /// The pane being dragged by its handle, with its tab.
@@ -448,6 +496,8 @@ pub struct WindowUi {
     /// after the spring-loading delay the window shows that workspace
     /// (SPEC.md *Workspace tabs*, Spring-loaded tabs).
     tab_rest: Option<TabRest>,
+    /// The tab whose menu the keyboard asked for, until the row shows it.
+    tab_menu: Option<WorkspaceId>,
     /// The workspace the window showed when the drag of a pane or a tab
     /// began: what it shows again when the drag ends and nothing moved.
     drag_origin: Option<WorkspaceId>,
@@ -466,10 +516,12 @@ impl WindowUi {
         Self {
             dock: DockSync::new(model, window),
             search: SearchBox::default(),
+            app_menu: None,
             preview_rect: None,
             hovered_tab: None,
             tab_headers: HashMap::new(),
             window_frame: None,
+            panel_rows: PanelRows::default(),
             dnd: Dnd::default(),
             pane_drag: None,
             pane_ghost: None,
@@ -484,6 +536,7 @@ impl WindowUi {
             slide_until: 0.0,
             pane_drop_slot: None,
             tab_rest: None,
+            tab_menu: None,
             drag_origin: None,
             offer: None,
             placed: false,
@@ -838,6 +891,11 @@ fn tab_label(model: &model::Model, tab: &Tab) -> (&'static str, String) {
     }
 }
 
+/// The widget of a workspace tab in the title row.
+fn workspace_tab_id(id: WorkspaceId) -> egui::Id {
+    egui::Id::new(("workspace-tab", id.0))
+}
+
 /// Draws one workspace tab at `rect`: a 16 px icon, the title truncated
 /// with an ellipsis and a close button. The active tab is filled `bg/pane`
 /// and drawn in the scheme's own colours, lifting out of the title row's
@@ -859,11 +917,7 @@ fn workspace_tab(
     use crate::theme::{ICON, TAB_CORNER, TEXT_BODY};
     let scheme = crate::theme::scheme(ui);
     let band = crate::theme::band(ui);
-    let response = ui.interact(
-        rect,
-        egui::Id::new(("workspace-tab", id.0)),
-        egui::Sense::click_and_drag(),
-    );
+    let response = ui.interact(rect, workspace_tab_id(id), egui::Sense::click_and_drag());
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label.title.as_str())
     });
@@ -908,12 +962,19 @@ fn workspace_tab(
         (band.icon, band.title, band.hover)
     };
     let icon_font = egui::FontId::proportional(ICON);
+    // The folder the active tab shows is content; on the other tabs it is
+    // a place.
+    let (label_font, label_colour) = if active {
+        icons::content(label.icon, ICON, scheme, icon)
+    } else {
+        (icon_font.clone(), icon)
+    };
     painter.text(
         egui::pos2(rect.left() + TAB_INSET, rect.center().y),
         egui::Align2::LEFT_CENTER,
         label.icon,
-        icon_font.clone(),
-        icon,
+        label_font,
+        label_colour,
     );
     let title_left = rect.left() + 38.0;
     // Up to the close button; without one, up to the inset the icon has
@@ -924,11 +985,12 @@ fn workspace_tab(
         rect.right() - TAB_INSET
     };
     let title_width = (title_right - title_left).max(0.0);
-    let mut job = egui::text::LayoutJob::simple_singleline(
-        label.title.clone(),
-        egui::FontId::proportional(TEXT_BODY),
-        colour,
-    );
+    let title_font = if active {
+        crate::fonts::medium(TEXT_BODY)
+    } else {
+        egui::FontId::proportional(TEXT_BODY)
+    };
+    let mut job = egui::text::LayoutJob::simple_singleline(label.title.clone(), title_font, colour);
     job.wrap = egui::text::TextWrapping::truncate_at_width(title_width);
     let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
     let text_pos = egui::pos2(title_left, rect.center().y - galley.size().y / 2.0);
@@ -999,8 +1061,8 @@ pub struct RickUi {
     settings: settings_ui::SettingsWindow,
     shortcuts: ShortcutsScreen,
     extensions: ExtensionsDialog,
-    /// The plugins whose install was chosen in a list of *Add…*: when
-    /// one is installed, a notice says so with **Restart now**.
+    /// The plugins whose install was chosen in the menu of *Connect…*:
+    /// when one is installed, a notice says so with **Restart now**.
     installs_from_lists: std::collections::BTreeSet<String>,
     /// The About dialog (specs/about-dialog.md), with the binary's build
     /// details once it says them.
@@ -1008,8 +1070,10 @@ pub struct RickUi {
     /// The Preview tab's own state: pinned-panel search, what it drew. One
     /// preview, shown in every window that opens the tab.
     inspector_state: inspector::PaneState,
-    /// The width the Preview tab's pane opens at, in points.
-    inspector_width: f32,
+    /// The width the Preview tab's pane opens at, in points, where a test
+    /// gave one; otherwise the share of the main area the user gave it
+    /// last, [`PREVIEW_SHARE`] before that.
+    inspector_width: Option<f32>,
     /// The Properties dialogue, open or not.
     properties: properties::PropertiesDialog,
     /// The Properties dialogue of a drive.
@@ -1036,11 +1100,9 @@ pub struct RickUi {
     views: HashMap<TabId, ext::View>,
     /// Each console tab's own state.
     consoles: HashMap<TabId, ConsoleUi>,
-    closed_tabs: Vec<Location>,
     /// The operations area's rows: rates and when each job ended.
     operations: Operations,
-    /// The side panel's own state: the keyboard focus, a reorder, the
-    /// Edit… dialogue.
+    /// The side panel's dialogues.
     side: SidePanelState,
     /// The conflict dialogue's text field and checkbox.
     conflict: conflict::DialogState,
@@ -1051,6 +1113,9 @@ pub struct RickUi {
     inline_commit: bool,
     applied: Option<Applied>,
     now: SystemTime,
+    /// The days the lists are grouped by and when they are over, `None`
+    /// before the first frame.
+    days: Option<(model::Days, SystemTime)>,
     /// Each model window's state.
     windows: BTreeMap<WindowId, WindowUi>,
     /// The model window the root viewport shows.
@@ -1098,6 +1163,10 @@ pub type Relaunch = Arc<dyn Fn(&std::path::Path) + Send + Sync>;
 
 /// How many dispatched intents are remembered.
 const RECENTS: usize = 64;
+/// The share of the main area, the window beside the side panel, that the
+/// preview pane opens at until the user has dragged its divider; the panes
+/// that are there keep the rest.
+const PREVIEW_SHARE: f32 = 1.0 / 3.0;
 /// From a workspace tab's left edge to its icon, and from the title's end
 /// to its right edge where the tab has no close button.
 const TAB_INSET: f32 = 14.0;
@@ -1170,8 +1239,9 @@ const WINDOW_GROUP_GAP: f32 = 25.0;
 /// 16 px icon in a step of the icon and its 12 px gap, as tall as a tool
 /// button, which answers over the whole of it — so the controls are
 /// neither crowded nor small to hit. It is drawn on the band, in the
-/// band's colours; `on` makes it a toggle, whose filled glyph and — on a
-/// band that agrees with the scheme — `accent/focus` tint mark it active.
+/// band's colours; `on` makes it a toggle, which has a tint while it is
+/// active: `accent/focus` on `bg/selected-soft` on a band that agrees with
+/// the scheme, the band's own hover under its icon on another.
 /// `name` is its accessible name and its tooltip.
 fn window_control(ui: &mut egui::Ui, glyph: &str, name: &str, on: Option<bool>) -> egui::Response {
     use crate::theme::ICON;
@@ -1182,26 +1252,34 @@ fn window_control(ui: &mut egui::Ui, glyph: &str, name: &str, on: Option<bool>) 
         egui::vec2(ICON + WINDOW_ICON_GAP, metrics.button_size),
         egui::Sense::click(),
     );
-    if response.hovered() {
+    let active = on == Some(true);
+    if active {
+        // Smaller than what answers, so that two tints do not touch.
+        let tile = egui::Rect::from_center_size(
+            rect.center(),
+            egui::Vec2::splat(crate::theme::FOOTER_CONTROL),
+        );
+        let fill = if band.contrary {
+            band.hover
+        } else {
+            scheme.bg_selected_soft
+        };
+        ui.painter()
+            .rect_filled(tile, metrics.corner_radius(), fill);
+    } else if response.hovered() {
         ui.painter()
             .rect_filled(rect, metrics.corner_radius(), band.hover);
     }
-    let active = on == Some(true);
     let colour = if active && !band.contrary {
         scheme.accent_focus
     } else {
         band.icon
     };
-    let family = if active {
-        egui::FontFamily::Name(icons::FILL_FAMILY.into())
-    } else {
-        egui::FontFamily::Proportional
-    };
     ui.painter().text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
         glyph,
-        egui::FontId::new(ICON, family),
+        egui::FontId::proportional(ICON),
         colour,
     );
     response.widget_info(|| match on {
@@ -1281,20 +1359,40 @@ impl RickUi {
     /// Wraps `app`; `host` is the `UiHost` the app was built with.
     #[must_use]
     pub fn new(app: App, host: Arc<EguiHost>, ctx: &egui::Context) -> Self {
-        crate::fonts::install(ctx, &app.platform().system_fonts());
+        let fonts = app.platform().system_fonts();
+        Self::with_fonts(app, host, ctx, fonts)
+    }
+
+    /// [`new`](Self::new) with the system's fonts found beforehand.
+    pub(crate) fn with_fonts(
+        app: App,
+        host: Arc<EguiHost>,
+        ctx: &egui::Context,
+        fonts: platform::Fonts,
+    ) -> Self {
+        crate::fonts::install(ctx, fonts);
+        ctx.add_plugin(crate::focus::Ring);
         let viewports: Arc<Mutex<Vec<ViewportId>>> = Arc::new(Mutex::new(vec![ViewportId::ROOT]));
         let wake = ctx.clone();
         let open = Arc::clone(&viewports);
-        app.set_waker(Arc::new(move || {
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
             let ids = open.lock().unwrap_or_else(PoisonError::into_inner).clone();
             for id in ids {
                 wake.request_repaint_of(id);
             }
-        }));
+        });
+        let platform = Arc::clone(app.platform());
+        ctx.add_plugin(crate::fallback::Fallback::new(
+            Arc::new(move |missing| {
+                let language = sys_locale::get_locale().unwrap_or_default();
+                platform.fallback_fonts(missing, &language)
+            }),
+            Arc::clone(&wake),
+        ));
+        app.set_waker(wake);
         let keys = KeyMap::of(&keys::rows_of(&app), &app.model().settings);
         let keys_from = app.model().settings.shortcuts.clone();
         let root = app.model().focused_window;
-        let inspector_width = 260.0;
         let mut windows = BTreeMap::new();
         for (id, _) in app.model().windows() {
             windows.insert(id, WindowUi::new(app.model(), id));
@@ -1318,7 +1416,7 @@ impl RickUi {
             installs_from_lists: std::collections::BTreeSet::new(),
             about: AboutDialog::default(),
             inspector_state: inspector::PaneState::default(),
-            inspector_width,
+            inspector_width: None,
             properties: properties::PropertiesDialog::default(),
             drive_properties: properties::DriveDialog::default(),
             library_browse: None,
@@ -1332,7 +1430,6 @@ impl RickUi {
             previews: Previews::default(),
             views: HashMap::new(),
             consoles: HashMap::new(),
-            closed_tabs: Vec::new(),
             operations: Operations::default(),
             side: SidePanelState::default(),
             conflict: conflict::DialogState::default(),
@@ -1340,6 +1437,7 @@ impl RickUi {
             inline_commit: false,
             applied: None,
             now: SystemTime::now(),
+            days: None,
             windows,
             root,
             roam: None,
@@ -1440,7 +1538,7 @@ impl RickUi {
     /// The width the Preview tab's pane opens at; for tests, before it
     /// opens.
     pub fn set_inspector_width(&mut self, width: f32) {
-        self.inspector_width = width;
+        self.inspector_width = Some(width);
     }
 
     /// How the root window's workspace tabs shared their row in the last
@@ -1591,10 +1689,27 @@ impl RickUi {
         self.tabs.get(&tab).and_then(|t| t.edit.as_ref())
     }
 
-    /// The side panel's state, for tests.
+    /// The side panel's dialogues, for tests.
     #[must_use]
     pub fn side_panel_state(&self) -> &SidePanelState {
         &self.side
+    }
+
+    /// Whether the keyboard is in the root window's side panel, for tests.
+    #[must_use]
+    pub fn side_panel_focused(&self) -> bool {
+        self.windows
+            .get(&self.root)
+            .is_some_and(|w| w.panel_rows.focused())
+    }
+
+    /// The row of the root window's side panel the keyboard is on, for
+    /// tests: its location.
+    #[must_use]
+    pub fn side_panel_location(&self) -> Option<Location> {
+        self.windows
+            .get(&self.root)
+            .and_then(|w| w.panel_rows.focused_location())
     }
 
     /// The operations area, for tests: how often it was drawn.
@@ -1675,10 +1790,23 @@ impl RickUi {
             .map_or_default(|t| t.toolbar_rects.clone())
     }
 
+    /// Where the footer's filter field of a tab was in the last frame, or
+    /// its icon at rest, for tests.
+    #[must_use]
+    pub fn filter_rect(&self, tab: TabId) -> Option<egui::Rect> {
+        self.tabs.get(&tab).and_then(|t| t.filter_rect)
+    }
+
     /// A tab's column header band in the last frame, for tests.
     #[must_use]
     pub fn header_band(&self, tab: TabId) -> Option<egui::Rect> {
         self.tabs.get(&tab).and_then(|t| t.header_band)
+    }
+
+    /// The columns a tab's details list shows, in order, for tests.
+    #[must_use]
+    pub fn shown_columns(&self, tab: TabId) -> Vec<&'static str> {
+        self.tabs.get(&tab).map_or_default(|t| t.columns.clone())
     }
 
     /// The x of every boundary between two columns of a tab's details
@@ -1899,8 +2027,19 @@ impl RickUi {
     /// is its button and `command` what the button sends. It stays until
     /// it is dismissed or the button is pressed.
     fn toast_with(&mut self, text: impl Into<String>, label: impl Into<String>, request: Request) {
+        self.toast_about(Level::Info, text, label, request);
+    }
+
+    /// [`Shell::toast_with`] at a level of its own.
+    fn toast_about(
+        &mut self,
+        level: Level,
+        text: impl Into<String>,
+        label: impl Into<String>,
+        request: Request,
+    ) {
         self.toasts.push(Toast {
-            level: Level::Info,
+            level,
             text: text.into(),
             until: None,
             window: None,
@@ -1934,6 +2073,33 @@ impl RickUi {
         }
     }
 
+    /// *2 plugins have an update*, with **Update all**.
+    fn say_updates(&mut self, count: usize) {
+        self.toast_with(
+            t!("extensions-updates-toast", count = count),
+            t!("extensions-update-all"),
+            Request::Command(Command::UpdateAll),
+        );
+    }
+
+    /// A notice about the file at `path` with **Open file**, in place of
+    /// the one there may be: what that said is out of date.
+    fn toast_file(&mut self, level: Level, text: String, path: std::path::PathBuf) {
+        self.drop_file_notice(&path);
+        let open = Request::Command(Command::EditFile(path));
+        self.toast_about(level, text, t!("config-open-file"), open);
+    }
+
+    /// Drops the notice that offers to open the file at `path`.
+    fn drop_file_notice(&mut self, path: &std::path::Path) {
+        self.toasts.retain(|toast| {
+            !matches!(
+                &toast.action,
+                Some((_, Request::Command(Command::EditFile(of)))) if of == path
+            )
+        });
+    }
+
     /// The update notice's action: the release's page in the browser.
     /// Where there is none to open — a packaged Rick, a release without
     /// an address — the notice is said again.
@@ -1944,13 +2110,29 @@ impl RickUi {
         }
     }
 
+    /// The tab whose list has changed goes on in the row that another one
+    /// has become. No other tab: the old id can be right in another folder.
+    fn follow(&mut self, pane: PaneId, change: &FsChange) {
+        if let FsChange::Renamed { from, to } = change
+            && let Some((tab, _)) = self.app.model().active_tab(pane)
+            && let Some(tab_ui) = self.tabs.get_mut(&tab)
+        {
+            tab_ui.follow(&self.ctx, *from, to.id);
+        }
+    }
+
     fn absorb(&mut self, events: Vec<Event>) {
         // A failed job and its notice come in one batch.
         self.failed_in = None;
         for event in events {
             match event {
+                Event::Changed { pane, change } => self.follow(pane, &change),
                 Event::Thumbnail { id, size, frame } => {
                     self.thumbnails.arrived(&self.ctx, id, size, frame);
+                }
+                Event::ExtensionArrived { .. } => {
+                    self.read_keys();
+                    self.thumbnails.forget_failures();
                 }
                 Event::JobFailed { pane, .. } => {
                     // The notice that follows is shown where the user
@@ -1962,21 +2144,15 @@ impl RickUi {
                     let window = self.failed_in.take().filter(|_| level == Level::Error);
                     self.toast_in(level, text, window);
                 }
+                Event::NotifyFile { level, text, path } => self.toast_file(level, text, path),
+                Event::FileReadable(path) => self.drop_file_notice(&path),
                 Event::Activate { window, token } => self.activate(window, token.as_deref()),
                 Event::Properties(info) => self.properties.open(*info),
                 Event::PluginInstalled { path } => {
                     self.say_installed(&path);
                     self.extensions.installed(path);
                 }
-                Event::PluginUpdates { count } => {
-                    // *2 plugins need their build for Rick 0.6.0*.
-                    let version = self.app.plugin_registry().rick.clone();
-                    self.toast_with(
-                        t!("extensions-updates-toast", count = count, version = version),
-                        t!("extensions-update-all"),
-                        Request::Command(Command::UpdateAll),
-                    );
-                }
+                Event::PluginUpdates { count } => self.say_updates(count),
                 Event::RickUpdate { .. } => self.say_rick_update(),
                 Event::PropertiesCounted {
                     pane,
@@ -2053,8 +2229,8 @@ impl RickUi {
     }
 
     /// Rick is to continue from `binary`, the copy it was installed to
-    /// or the one it runs from: the session is saved for that process to
-    /// restore, and the binary's hook starts it.
+    /// or the one it runs from: the session and the settings are saved for
+    /// that process to read, and the binary's hook starts it.
     fn relaunch_from(&mut self, binary: &std::path::Path) {
         let Some(relaunch) = self.relaunch.clone() else {
             return;
@@ -2069,8 +2245,8 @@ impl RickUi {
     /// A suggestion was answered (specs/plugin-distribution.md §8).
     /// **Install** on a Rick a package manager installed opens the
     /// Extensions dialogue on the plugin, where the command stands; such
-    /// a Rick downloads nothing. An answer given in a list of *Add…*,
-    /// which is gone with the choice, has what came of it said in a
+    /// a Rick downloads nothing. An answer given in the menu of
+    /// *Connect…*, which is gone with the choice, has what came of it said in a
     /// notice with **Restart now**; a bar and a card say it themselves.
     fn answer_suggestion(
         &mut self,
@@ -2106,7 +2282,7 @@ impl RickUi {
     }
 
     /// A plugin was unpacked into `path`: when its install was chosen in
-    /// a list of *Add…*, the notice says that it is installed.
+    /// the menu of *Connect…*, the notice says that it is installed.
     fn say_installed(&mut self, path: &std::path::Path) {
         let id = self
             .app
@@ -2130,14 +2306,7 @@ impl RickUi {
             .plugins()
             .iter()
             .find(|row| row.id == id)
-            .map_or(id, |row| {
-                if row.name.is_empty() {
-                    id
-                } else {
-                    row.name.as_str()
-                }
-            })
-            .to_owned();
+            .map_or_else(|| id.to_owned(), crate::extensions::name_of);
         self.toast_with(
             crate::suggestion::installed_text(&name, pending),
             t!("extensions-restart-now"),
@@ -2153,7 +2322,7 @@ impl RickUi {
             Ok(binary) => self.relaunch_from(&binary),
             Err(error) => {
                 tracing::warn!(%error, "the running binary was not found");
-                self.toast(Level::Error, error.to_string());
+                self.toast(Level::Error, ext::said_io(&error));
             }
         }
     }
@@ -2199,6 +2368,9 @@ impl RickUi {
     }
 
     fn handle(&mut self, command: Command) {
+        if matches!(command, Command::Refresh(_)) {
+            self.thumbnails.forget_failures();
+        }
         let mut events = Vec::new();
         self.app.handle(command, &mut events);
         self.absorb(events);
@@ -2238,8 +2410,7 @@ impl RickUi {
             self.applied = Some(key);
         }
         if settings.shortcuts != self.keys_from {
-            self.keys = KeyMap::of(&keys::rows_of(&self.app), settings);
-            self.keys_from = settings.shortcuts.clone();
+            self.read_keys();
         }
         // What the window shows, for everything else that asks "dark or
         // light": the thumbnails.
@@ -2250,6 +2421,14 @@ impl RickUi {
         if self.app.model().shown_scheme != Some(shown) {
             self.handle(Command::SchemeShown(shown));
         }
+    }
+
+    /// Reads the shortcuts anew: of every action there is, with the user's
+    /// rebindings.
+    fn read_keys(&mut self) {
+        let settings = &self.app.model().settings;
+        self.keys = KeyMap::of(&keys::rows_of(&self.app), settings);
+        self.keys_from = settings.shortcuts.clone();
     }
 
     /// The pane keyboard input goes to in `window`.
@@ -2278,7 +2457,13 @@ impl RickUi {
     fn route(&self, intent: Intent, pane: PaneId) -> PaneId {
         match intent {
             Intent::CloseTab
+            | Intent::ReopenTab
+            | Intent::DuplicateTab
+            | Intent::DuplicateTabToWindow
             | Intent::CloseOtherTabs
+            | Intent::CloseTabsLeft
+            | Intent::CloseTabsRight
+            | Intent::CloseAllTabs
             | Intent::NextTab
             | Intent::PrevTab
             | Intent::Tab(_)
@@ -2290,12 +2475,17 @@ impl RickUi {
     }
 
     /// The share of the dock the existing panes keep when the Preview tab
-    /// opens, so that its pane is [`inspector_width`](Self::inspector_width)
-    /// wide: the dock puts the divider at the fraction and gives each side
+    /// opens: its pane takes the share the user's last drag of its divider
+    /// gave it, [`PREVIEW_SHARE`] of the main area before one, or is
+    /// [`inspector_width`](Self::inspector_width) wide where a test gave
+    /// that: the dock puts the divider at the fraction and gives each side
     /// half of its width.
     fn preview_fraction(&self, window: WindowId) -> f32 {
-        let Some(w) = self.windows.get(&window) else {
-            return 0.72;
+        let given = self.app.model().settings.preview.share;
+        let share = given.map_or(PREVIEW_SHARE, |share| f32::from(share) / 1000.0);
+        let share = 1.0 - share.clamp(0.05, 0.95);
+        let (Some(pane), Some(w)) = (self.inspector_width, self.windows.get(&window)) else {
+            return share;
         };
         let rects = w.dock.pane_rects(self.app.model());
         let left = rects
@@ -2308,9 +2498,9 @@ impl RickUi {
             .fold(f32::NEG_INFINITY, f32::max);
         let width = right - left;
         if !width.is_finite() || width <= 0.0 {
-            return 0.72;
+            return share;
         }
-        (1.0 - (self.inspector_width + 0.5) / width).clamp(0.2, 0.9)
+        (1.0 - (pane + 0.5) / width).clamp(0.2, 0.9)
     }
 
     /// Turns this frame's key presses into intents, unless a text field, a
@@ -2329,6 +2519,7 @@ impl RickUi {
             || self.hash.is_open()
             || self.integration.is_open()
             || self.side.connection.is_some()
+            || self.side.share.is_some()
             || !self.app.model().conflicts.is_empty()
             || !self.app.model().questions.is_empty()
     }
@@ -2354,7 +2545,9 @@ impl RickUi {
 
     /// What Escape calls off before the key clears a filter or the
     /// selection: Properties that is on its way, its entry still being
-    /// read (issue 178), and a download for the preview (SPEC.md *Remote
+    /// read (issue 178), a column or a row of the side panel's places on its
+    /// way to another place, and a
+    /// download for the preview (SPEC.md *Remote
     /// sources*). Returns whether the key was taken for one of them.
     fn escape_calls_off(&mut self, ctx: &egui::Context) -> bool {
         let escape = |ctx: &egui::Context| {
@@ -2363,6 +2556,21 @@ impl RickUi {
         if self.app.properties_pending() && escape(ctx) {
             self.requests
                 .push(Request::Command(Command::PropertiesClosed));
+            return true;
+        }
+        if self.tabs.values().any(|tab| tab.column_drag.is_some()) && escape(ctx) {
+            for tab in self.tabs.values_mut() {
+                tab.column_drag = None;
+            }
+            ctx.stop_dragging();
+            return true;
+        }
+        if self.windows.values().any(|w| w.panel_rows.dragging()) && escape(ctx) {
+            let now = ctx.input(|i| i.time);
+            for w in self.windows.values_mut() {
+                w.panel_rows.cancel_drag(now);
+            }
+            ctx.stop_dragging();
             return true;
         }
         if let Some(preview) = self.app.preview_pane()
@@ -2379,29 +2587,113 @@ impl RickUi {
         false
     }
 
+    /// Whether the list of `window` gets any key in this frame, `control`
+    /// having the focus beside it. A text field has every key, and so has
+    /// whatever has the focus in a tab without a list: a console, a
+    /// comparison. A control that Tab moved the focus to has the keys it
+    /// uses, and the rest stay the list's; Escape gives the keyboard back
+    /// to the list and is spent with that.
+    fn list_has_keys(
+        &self,
+        ctx: &egui::Context,
+        window: WindowId,
+        control: Option<crate::focus::Control>,
+    ) -> bool {
+        let listed = self
+            .app
+            .model()
+            .active_tab(self.focused_in(window))
+            .is_some_and(|(_, tab)| !tab.kind.is_view());
+        if self.windows.get(&window).is_some_and(|w| w.search.active()) {
+            return false;
+        }
+        if !listed {
+            return control.is_none();
+        }
+        control.is_none_or(|control| !control.all) && !crate::focus::escaped(ctx)
+    }
+
+    /// The list of another pane than the focused one gives the focus up: a
+    /// command took the keys to another pane, and the focus shows where
+    /// they act.
+    fn leave_list(&self, ctx: &egui::Context, window: WindowId, list: Option<egui::Id>) {
+        let model = self.app.model();
+        let Some(focus) = ctx
+            .memory(egui::Memory::focused)
+            .filter(|f| Some(*f) != list)
+        else {
+            return;
+        };
+        let left = model.window(window).is_some_and(|w| {
+            let tabs = w.dock().panes().into_iter();
+            tabs.filter_map(|pane| model.active_tab(pane))
+                .any(|(tab, _)| crate::focus::list_id(Some(window), tab) == focus)
+        });
+        if left {
+            crate::focus::release(ctx);
+        }
+    }
+
+    /// While no control has the focus the list has the keyboard, or the
+    /// side panel after a click there: Tab goes on from that, not from the
+    /// window's first control.
+    fn tab_from_list(&self, ctx: &egui::Context, window: WindowId, list: Option<egui::Id>) {
+        let row = self.windows.get(&window).and_then(|w| w.panel_rows.stop());
+        if let Some(from) = row.or(list)
+            && ctx.memory(egui::Memory::focused).is_none()
+            && ctx.input(|i| i.key_pressed(egui::Key::Tab) && !i.modifiers.command)
+        {
+            ctx.memory_mut(|m| m.request_focus(from));
+        }
+    }
+
+    // Whoever may claim the keyboard, one after the other.
+    #[allow(clippy::too_many_lines)]
     fn handle_keys(&mut self, ctx: &egui::Context, window: WindowId) {
         // The copy, cut and paste chords are followed in every frame,
         // whoever has the keyboard: a paste is told by its key's release.
         let now = Instant::now();
         let chords = self.chords.entry(window).or_default();
         ctx.input(|input| chords.track(input, now));
+        crate::focus::follow_tab(ctx);
+        let menu_key = ctx.input(|i| i.focused) && crate::menu_key::taken(ctx);
         let pane = self.explorer_pane(self.focused_in(window));
-        if self.dialogue_open() {
+        // An open menu owns the keyboard: Escape closes it, and its own
+        // keys go through it. Nothing else gets one, not even the side
+        // panel, whose row the menu may belong to, or a dialogue's.
+        if egui::Popup::is_any_open(ctx) {
+            crate::menus::keys(ctx);
             return;
         }
-        // An open menu owns the keyboard: Escape closes it, nothing else —
-        // not even the side panel, whose row the menu may belong to.
-        if egui::Popup::is_any_open(ctx) {
+        if self.dialogue_open() {
             return;
         }
         if self.escape_calls_off(ctx) {
             return;
         }
-        if self.side.focused() && self.side.handle_keys(ctx, &self.app, &mut self.requests) {
-            return;
+        if let Some(w) = self.windows.get_mut(&window) {
+            if let Some(focused) = ctx.memory(egui::Memory::focused) {
+                w.panel_rows.follow(focused);
+            }
+            if w.panel_rows.focused()
+                && w.panel_rows.handle_keys(ctx, &self.app, &mut self.requests)
+            {
+                return;
+            }
         }
-        let search_active = self.windows.get(&window).is_some_and(|w| w.search.active());
-        if search_active || ctx.egui_wants_keyboard_input() {
+        let strip = self.focused_in(window);
+        // The explorer a preview follows may be in another tab or window:
+        // its list is not drawn here and cannot have the focus.
+        let model = self.app.model();
+        let list = model
+            .window(window)
+            .filter(|w| w.dock().panes().contains(&pane))
+            .and_then(|_| model.active_tab(pane))
+            .filter(|(_, tab)| !tab.kind.is_view())
+            .map(|(tab, _)| crate::focus::list_id(Some(window), tab));
+        self.leave_list(ctx, window, list);
+        let control = crate::focus::control(ctx, list);
+        if !self.list_has_keys(ctx, window, control) {
             return;
         }
         let filter_text = self
@@ -2411,12 +2703,15 @@ impl RickUi {
             .map_or_default(|(_, tab)| tab.filter.clone());
         // The Preview tab has the focus: its own table (Space plays) comes
         // first.
-        let in_preview = crate::dock::shows_preview(self.app.model(), self.focused_in(window));
-        let bar_focused = crate::timeline_bar::focused(ctx, pane);
+        let in_preview = crate::dock::shows_preview(self.app.model(), strip);
         let mut intents = Vec::new();
         let mut typed = String::new();
         let mut backspace = false;
         intents.extend(self.clipboard_intents(ctx, window, in_preview));
+        intents.extend(menu_key.then_some(Intent::ContextMenu));
+        // Once a filter has begun a space is part of it; before that, and
+        // where Space plays, it is the key's own.
+        let filtering = |typed: &str| !(in_preview || filter_text.is_empty() && typed.is_empty());
         ctx.input_mut(|input| {
             input.events.retain(|event| match event {
                 egui::Event::Key {
@@ -2426,9 +2721,7 @@ impl RickUi {
                     modifiers,
                     ..
                 } => {
-                    // The focused time slider steps with these itself.
-                    if bar_focused && modifiers.is_none() && crate::timeline_bar::KEYS.contains(key)
-                    {
+                    if control.is_some_and(|control| control.uses(*modifiers, *key)) {
                         return true;
                     }
                     if *key == egui::Key::Backspace
@@ -2436,6 +2729,10 @@ impl RickUi {
                         && !filter_text.is_empty()
                     {
                         backspace = true;
+                        return false;
+                    }
+                    // The space itself comes as text, below.
+                    if *key == egui::Key::Space && modifiers.is_none() && filtering(&typed) {
                         return false;
                     }
                     match self
@@ -2449,9 +2746,13 @@ impl RickUi {
                         None => true,
                     }
                 }
+                // The text of a Space that presses the focused control.
+                egui::Event::Text(text) if control.is_some() && text == " " => true,
                 // Type-to-filter.
                 egui::Event::Text(text)
-                    if text.chars().all(|c| !c.is_control() && !c.is_whitespace()) =>
+                    if text
+                        .chars()
+                        .all(|c| !c.is_control() && (!c.is_whitespace() || filtering(&typed))) =>
                 {
                     typed.push_str(text);
                     false
@@ -2470,8 +2771,31 @@ impl RickUi {
             self.requests
                 .push(Request::Command(Command::Filter { pane, text }));
         }
-        let strip = self.focused_in(window);
+        // Asked before the control gives the focus up.
+        let on_tab = ctx.memory(egui::Memory::focused).and_then(|focus| {
+            let mut row = self.app.model().workspaces(window).iter();
+            row.find(|ws| workspace_tab_id(ws.id) == focus)
+                .map(|ws| ws.id)
+        });
+        if control.is_some() && (backspace || !typed.is_empty() || !intents.is_empty()) {
+            crate::focus::release(ctx);
+        }
+        self.tab_from_list(ctx, window, list);
         for intent in intents {
+            if intent == Intent::ContextMenu
+                && let Some(w) = self.windows.get_mut(&window)
+                && w.panel_rows.focused()
+            {
+                w.panel_rows.open_menu();
+                continue;
+            }
+            if intent == Intent::ContextMenu
+                && on_tab.is_some()
+                && let Some(w) = self.windows.get_mut(&window)
+            {
+                w.tab_menu = on_tab;
+                continue;
+            }
             // The tab-strip intents act on the pane they were pressed in.
             let pane = if self.route(intent, strip) == strip {
                 strip
@@ -2489,7 +2813,7 @@ impl RickUi {
             && let Err(error) = self.app.platform().set_text(&text)
         {
             self.requests
-                .push(Request::Toast(Level::Error, error.to_string()));
+                .push(Request::Toast(Level::Error, ext::said(&error)));
         }
         let mut guard = 0;
         while !self.requests.is_empty() && guard < 16 {
@@ -2553,6 +2877,9 @@ impl RickUi {
                     Request::AddConnection(provider) => {
                         side_panel::begin_connection(&mut self.side, &self.app, provider);
                     }
+                    Request::AddShare => {
+                        self.side.share = Some(crate::share_dialog::ShareDialog::default());
+                    }
                     Request::EditConnection(provider, name) => {
                         side_panel::begin_edit_connection(
                             &mut self.side,
@@ -2588,8 +2915,7 @@ impl RickUi {
         }
     }
 
-    /// The view state of a tab, made from the model's tab the first time.
-    /// A reveal selected `ids` in `pane`: the first of them comes into
+    /// `ids` are to be selected in `pane`: the first of them comes into
     /// view and takes the cursor, as a click on it would have given it.
     fn revealed(&mut self, pane: PaneId, ids: &[EntryId]) {
         let model = self.app.model();
@@ -2608,6 +2934,7 @@ impl RickUi {
         tab_ui.anchor = Some(id);
     }
 
+    /// The view state of a tab, made from the model's tab the first time.
     fn tab_ui(&mut self, tab: TabId) -> &mut TabUi {
         let model_tab = self.app.model().tab(tab);
         self.tabs
@@ -2636,11 +2963,7 @@ impl RickUi {
         let Some(state) = self.app.model().tab(tab) else {
             return;
         };
-        let entries: Vec<types::Entry> = state
-            .rows()
-            .filter(|e| items.contains(&e.id))
-            .cloned()
-            .collect();
+        let entries = crate::dnd::dragged(state, items);
         if let Some(window) = self.window_ui_of_mut(pane) {
             window.dnd.start(
                 Source::Internal {
@@ -2668,10 +2991,22 @@ impl RickUi {
             let Some(tab) = self.app.model().tab(*tab_id) else {
                 continue;
             };
+            let named = |e: &types::Entry| e.path.file_name() == Some(name.as_slice());
             let hit = tab
                 .rows()
-                .position(|e| e.path.file_name() == Some(name.as_slice()))
+                .position(named)
                 .and_then(|index| tab.row(index).map(|e| (index, e.id)));
+            // Under the header of a collapsed group: that opens first.
+            if hit.is_none()
+                && !tab.collapsed.is_empty()
+                && let Some(pane) = self.app.model().pane_of(*tab_id)
+                && let Some(entry) = tab.listing.rows().find(|e| named(e))
+            {
+                self.requests.push(Request::Command(Command::Uncover {
+                    pane,
+                    entries: vec![entry.id],
+                }));
+            }
             if hit.is_none() && now.duration_since(*since) < SELECT_FOR {
                 continue;
             }
@@ -2691,6 +3026,21 @@ impl RickUi {
                     change: SelectionChange::Set(vec![id]),
                 }));
             }
+        }
+    }
+
+    /// Tells the app when today and the days before it began, at the start
+    /// and once a new day has.
+    fn follow_days(&mut self) {
+        if self
+            .days
+            .is_some_and(|(days, end)| (days.today..end).contains(&self.now))
+        {
+            return;
+        }
+        if let Some((days, end)) = crate::format::days(self.now) {
+            self.days = Some((days, end));
+            self.handle(Command::Days(days));
         }
     }
 
@@ -2902,11 +3252,14 @@ impl RickUi {
 
     fn run_action(&mut self, action: ActionId, pane: PaneId, invoked_from: Invocation) {
         if let Some(ctx) = self.app.action_ctx(pane, invoked_from) {
-            // In the Trash view Enter restores through the trash plugin's
-            // action; the Delete key deletes for good through the view's
+            // In the Trash view Enter restores, through the action that is
+            // for that, and opens nothing; the Delete key deletes for good through the view's
             // own `remove`, as the core action does everywhere.
             let action = if vfs_rick::is_trash(&ctx.location) && action.0 == "core.open_default" {
-                ActionId("trash.restore_items")
+                let Some(restore) = self.action_for(ActionRole::Restore) else {
+                    return;
+                };
+                restore
             } else {
                 action
             };
@@ -2924,8 +3277,8 @@ impl RickUi {
                 Some(entry) => entry.name.clone(),
                 None => return,
             },
-            EditKind::NewFile => "New file.txt".to_owned(),
-            EditKind::NewFolder => "New folder".to_owned(),
+            EditKind::NewFile => t!("name-new-file"),
+            EditKind::NewFolder => t!("name-new-folder"),
         };
         let tab_ui = self.tabs.entry(tab_id).or_default();
         tab_ui.edit = Some(RowEdit::new(kind, text));
@@ -3026,10 +3379,15 @@ impl RickUi {
     /// (QUESTIONS.md 19).
     fn intercept(&mut self, action: ActionId, ctx: &ActionCtx) -> bool {
         match action.0 {
-            // Rename with several selected is the bulk rename, when the
-            // rename plugin is loaded.
-            "core.rename" if ctx.selection.len() > 1 && self.has_action("rename.bulk") => {
-                self.run_action_with(ActionId("rename.bulk"), ctx.clone());
+            // Rename with several selected is another action's, where one is
+            // for that. One that goes by this very id would come back here
+            // without end.
+            "core.rename"
+                if ctx.selection.len() > 1
+                    && let Some(several) = self.action_for(ActionRole::RenameSeveral)
+                    && several != action =>
+            {
+                self.run_action_with(several, ctx.clone());
                 true
             }
             "core.rename" if !self.inline_commit && ctx.selection.len() == 1 => {
@@ -3106,9 +3464,10 @@ impl RickUi {
         values
     }
 
-    /// Whether the registry holds an action with this id.
-    fn has_action(&self, id: &str) -> bool {
-        self.app.registry().actions().iter().any(|a| a.id().0 == id)
+    /// The action Rick hands `role` over to, if one is for it.
+    fn action_for(&self, role: ActionRole) -> Option<ActionId> {
+        let mut actions = self.app.registry().actions_for(role);
+        actions.next().map(|action| action.id())
     }
 
     fn run_action_with(&mut self, action: ActionId, ctx: ActionCtx) {
@@ -3153,7 +3512,7 @@ impl RickUi {
             return;
         };
         // A trashed item opens nowhere; Enter and a double-click restore it
-        // through the trash plugin's action.
+        // through the action that is for that.
         if vfs_rick::is_trash(&tab.location) {
             let Some(entry) = tab.entry(id).cloned() else {
                 return;
@@ -3165,10 +3524,30 @@ impl RickUi {
                 invoked_from: Invocation::Shortcut,
                 other: None,
             };
-            self.run_action_with(ActionId("trash.restore_items"), ctx);
+            if let Some(restore) = self.action_for(ActionRole::Restore) {
+                self.run_action_with(restore, ctx);
+            }
             return;
         }
         self.handle(Command::Open { pane, id });
+    }
+
+    /// Opens the context menu of the selection in `pane` for the keyboard,
+    /// on the cursor's row or else on the first selected one, or the
+    /// folder's where nothing is selected.
+    fn context_menu(&mut self, pane: PaneId) {
+        let Some((tab_id, tab)) = self.app.model().active_tab(pane) else {
+            return;
+        };
+        let cursor = self.tabs.get(&tab_id).and_then(|ui| ui.cursor);
+        let row = cursor.filter(|id| tab.selection.contains(id)).or_else(|| {
+            let mut rows = tab.rows().map(|entry| entry.id);
+            rows.find(|id| tab.selection.contains(id))
+        });
+        self.tab_ui(tab_id).menu = Some(match row {
+            Some(id) => crate::menus::MenuAt::Row { id, tries: 5 },
+            None => crate::menus::MenuAt::Folder,
+        });
     }
 
     #[allow(clippy::too_many_lines)]
@@ -3189,6 +3568,7 @@ impl RickUi {
             Intent::Back => self.handle(Command::Back(pane)),
             Intent::Forward => self.handle(Command::Forward(pane)),
             Intent::Refresh => self.handle(Command::Refresh(pane)),
+            Intent::CalculateSize => self.handle(Command::CalculateSizes(pane)),
             Intent::Parent => {
                 if let Some((tab_id, tab)) = self.app.model().active_tab(pane) {
                     let location = tab.location.clone();
@@ -3245,6 +3625,7 @@ impl RickUi {
                     });
                 }
             }
+            Intent::ContextMenu => self.context_menu(pane),
             Intent::Escape => {
                 if let Some((tab_id, tab)) = self.app.model().active_tab(pane) {
                     if self.tabs.get(&tab_id).is_some_and(|t| t.edit.is_some()) {
@@ -3275,22 +3656,24 @@ impl RickUi {
             Intent::Inspect => self.inspect(pane),
             Intent::Undo => self.handle(Command::Undo),
             Intent::Redo => self.handle(Command::Redo),
-            Intent::NewTab | Intent::DuplicateTab => {
+            Intent::NewTab => {
                 if let Some((_, tab)) = self.app.model().active_tab(pane) {
                     let location = tab.location.clone();
                     self.handle(Command::NewTab(location));
                 }
             }
+            Intent::DuplicateTab | Intent::DuplicateTabToWindow => {
+                if let Some((_, id)) = self.app.model().workspace_of(pane) {
+                    let new_window = intent == Intent::DuplicateTabToWindow;
+                    self.handle(Command::DuplicateWorkspace { id, new_window });
+                }
+            }
             Intent::CloseTab => {
                 if let Some((_, id)) = self.app.model().workspace_of(pane) {
-                    self.close_workspace(id);
+                    self.handle(Command::CloseWorkspace(id));
                 }
             }
-            Intent::ReopenTab => {
-                if let Some(location) = self.closed_tabs.pop() {
-                    self.handle(Command::NewTab(location));
-                }
-            }
+            Intent::ReopenTab => self.handle(Command::ReopenWorkspace(window)),
             Intent::NextTab => self.step_workspace(pane, 1),
             Intent::PrevTab => self.step_workspace(pane, -1),
             Intent::Tab(n) => {
@@ -3326,21 +3709,10 @@ impl RickUi {
                 dir: model::SplitDir::Down,
             }),
             Intent::FocusPane(direction) => self.focus_towards(pane, direction),
-            Intent::CloseOtherTabs => {
-                if let Some((window, keep)) = self.app.model().workspace_of(pane) {
-                    let others: Vec<WorkspaceId> = self
-                        .app
-                        .model()
-                        .workspaces(window)
-                        .iter()
-                        .map(|ws| ws.id)
-                        .filter(|id| *id != keep)
-                        .collect();
-                    for id in others {
-                        self.close_workspace(id);
-                    }
-                }
-            }
+            Intent::CloseOtherTabs
+            | Intent::CloseTabsLeft
+            | Intent::CloseTabsRight
+            | Intent::CloseAllTabs => self.close_tabs(intent, pane),
             Intent::Filter => {
                 if let Some((tab_id, _)) = self.app.model().active_tab(pane) {
                     self.tab_ui(tab_id).focus_filter = true;
@@ -3420,6 +3792,10 @@ impl RickUi {
                     });
                 }
             }
+            Intent::GroupBy(column) => self.handle(Command::GroupBy {
+                pane,
+                by: Some(column),
+            }),
             Intent::ClearGrouping => self.handle(Command::GroupBy { pane, by: None }),
             Intent::Fullscreen => {
                 let on = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
@@ -3515,20 +3891,31 @@ impl RickUi {
             .map_or_default(|window| model.workspaces(window).iter().map(|ws| ws.id).collect())
     }
 
-    /// Closes a workspace tab, remembering the folder of its focused pane
-    /// so that *Reopen closed tab* brings it back. The tab that cannot be
-    /// closed stays and is not remembered: there is nothing to bring back.
-    fn close_workspace(&mut self, id: WorkspaceId) {
-        let model = self.app.model();
-        if model.can_close_workspace(id)
-            && let Some(window) = model.window_of_workspace(id)
-            && let Some(ws) = model.workspaces(window).iter().find(|ws| ws.id == id)
-            && let Some((_, tab)) = model.active_tab(ws.focused)
-            && tab.kind.lists()
-        {
-            self.closed_tabs.push(tab.location.clone());
+    /// Closes the tabs around the one of `pane`: the others, those to its
+    /// left or right, or every one, which leaves a fresh tab at Home.
+    fn close_tabs(&mut self, which: Intent, pane: PaneId) {
+        let Some((window, of)) = self.app.model().workspace_of(pane) else {
+            return;
+        };
+        let order = self.workspace_order(pane);
+        let Some(at) = order.iter().position(|id| *id == of) else {
+            return;
+        };
+        let gone: Vec<WorkspaceId> = match which {
+            Intent::CloseTabsLeft => order[..at].to_vec(),
+            Intent::CloseTabsRight => order[at + 1..].to_vec(),
+            Intent::CloseAllTabs => order,
+            _ => order.into_iter().filter(|id| *id != of).collect(),
+        };
+        if which == Intent::CloseAllTabs {
+            // The fresh one first, in this window: it keeps its window.
+            self.handle(Command::FocusWindow(window));
+            let home = self.app.home().clone();
+            self.handle(Command::NewTab(home));
         }
-        self.handle(Command::CloseWorkspace(id));
+        for id in gone {
+            self.handle(Command::CloseWorkspace(id));
+        }
     }
 
     fn open_selection(&mut self, pane: PaneId) {
@@ -3594,7 +3981,7 @@ impl RickUi {
                     self.handle(Command::ExtSetting {
                         ext: ext.0.to_owned(),
                         key: key.to_owned(),
-                        value: ext::SettingValue::Text(path.display().to_string()),
+                        value: ext::Value::Text(path.display().to_string()),
                     });
                     self.handle(Command::PreviewRetry(pane));
                 }
@@ -3802,7 +4189,7 @@ impl RickUi {
                 let background = ui.interact(
                     rect,
                     egui::Id::new(("title-drag", window.0)),
-                    egui::Sense::click_and_drag(),
+                    egui::Sense::CLICK | egui::Sense::DRAG,
                 );
                 if background.drag_started() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
@@ -3824,14 +4211,17 @@ impl RickUi {
                 if chrome.native_controls && chrome.controls == ControlsSide::Left {
                     left.add_space(chrome.native_controls_width);
                 }
-                menus::burger(
-                    &mut left,
-                    &mut self.requests,
-                    focused,
-                    &self.app,
-                    &self.keys,
-                    &self.about.build().version,
-                );
+                if let Some(w) = self.windows.get_mut(&window) {
+                    menus::burger(
+                        &mut left,
+                        &mut self.requests,
+                        focused,
+                        &self.app,
+                        &self.keys,
+                        &self.about.build().version,
+                        &mut w.app_menu,
+                    );
+                }
                 let side = self
                     .app
                     .model()
@@ -4139,7 +4529,24 @@ impl RickUi {
             if response.middle_clicked() || close {
                 closed = Some(*id);
             }
-            if response.drag_started()
+            if w.tab_menu == Some(*id) {
+                w.tab_menu = None;
+                menus::open_for_keyboard(&response, false);
+            }
+            // The menu is about the tab it is opened on, shown or not.
+            if let Some(ws) = model.workspaces(window).get(i) {
+                let around = menus::TabsAround {
+                    left: i > 0,
+                    right: i + 1 < tabs.len(),
+                    closable: model.can_close_workspace(*id),
+                    closed: !model.closed.is_empty(),
+                };
+                if let Some(intent) = menus::tab_menu(&response, &self.keys, around) {
+                    let pane = ws.focused;
+                    self.requests.push(Request::Intent { intent, pane });
+                }
+            }
+            if response.drag_started_by(egui::PointerButton::Primary)
                 && let Some(p) = pointer
             {
                 // Taken where the button went down, not where the drag was
@@ -4406,7 +4813,7 @@ impl RickUi {
                 .push(Request::Command(Command::ActivateWorkspace(id)));
         }
         if let Some(id) = closed {
-            self.close_workspace(id);
+            self.handle(Command::CloseWorkspace(id));
         }
         // Over another window, that window says where the tab lands.
         let elsewhere = roam
@@ -4709,6 +5116,8 @@ impl RickUi {
             return;
         };
         if !side.visible {
+            // Hidden, the panel has no row to hold the keyboard.
+            w.panel_rows = PanelRows::default();
             if jobs {
                 let mut collapsed = w.drawer_collapsed;
                 let height = self.operations.height(self.app.model(), collapsed);
@@ -4729,9 +5138,12 @@ impl RickUi {
             }
             return;
         }
+        let id = egui::Id::new(("side", window.0));
+        // egui's own id for the edge that is dragged to resize the panel.
+        let resize = id.with("__resize");
         let panel = match side.side {
-            PanelSide::Left => egui::Panel::left(egui::Id::new(("side", window.0))),
-            PanelSide::Right => egui::Panel::right(egui::Id::new(("side", window.0))),
+            PanelSide::Left => egui::Panel::left(id),
+            PanelSide::Right => egui::Panel::right(id),
         };
         let shown = panel
             .frame(egui::Frame::new().fill(crate::theme::scheme(ui).bg_panel))
@@ -4750,10 +5162,12 @@ impl RickUi {
                     &self.app,
                     window,
                     &side,
+                    &mut w.panel_rows,
                     &mut self.side,
                     &mut self.requests,
                     &mut w.dnd,
                     height,
+                    still,
                 );
                 if jobs {
                     // Drawn after the lists, so it floats over their end.
@@ -4777,6 +5191,7 @@ impl RickUi {
                     w.drawer_collapsed = collapsed;
                 }
             });
+        crate::focus::pointer_only(ctx, resize);
         // The outer width is what egui restores from `default_size`, so it
         // is what persists; only once the pointer is up, so a drag writes
         // the file once.
@@ -4869,7 +5284,9 @@ impl RickUi {
             .count();
         if running > 0 {
             right.spinner();
-            right.weak(format!("{running} running"));
+            // Nothing else here has a space of its own to keep them apart.
+            right.add_space(WINDOW_ICON_GAP / 2.0);
+            right.weak(t!("jobs-running-count", count = running));
         }
     }
 
@@ -4921,13 +5338,14 @@ impl RickUi {
         // The indexes are asked for the text once it changed, and told
         // when the box is cleared; without an available index there is
         // nothing to ask and 0.1's search of the current location stands.
-        if let Some(text) = w.search.take_query() {
+        if let Some((text, contents)) = w.search.take_query() {
             let model = self.app.model();
-            if text != model.index_search.text
+            let asked = &model.index_search;
+            if (text != asked.text || contents != asked.contents)
                 && (!model.search_indexes.is_empty() || text.is_empty())
             {
                 self.requests
-                    .push(Request::Command(Command::IndexSearch { text }));
+                    .push(Request::Command(Command::IndexSearch { text, contents }));
             }
         }
         match pick {
@@ -4940,13 +5358,12 @@ impl RickUi {
                 entry,
                 new_tab: false,
             }),
-            Some(Pick::Entry { index, id }) => {
-                if let Some((tab_id, _)) = self.app.model().active_tab(focused) {
-                    let tab_ui = self.tab_ui(tab_id);
-                    tab_ui.scroll_to = Some(index);
-                    tab_ui.cursor = Some(id);
-                    tab_ui.anchor = Some(id);
-                }
+            Some(Pick::Entry(id)) => {
+                self.handle(Command::Uncover {
+                    pane: focused,
+                    entries: vec![id],
+                });
+                self.revealed(focused, &[id]);
                 self.requests.push(Request::Command(Command::Select {
                     pane: focused,
                     change: SelectionChange::Set(vec![id]),
@@ -4986,7 +5403,7 @@ impl RickUi {
         }
         let decided = crate::dialog::show(
             ctx,
-            egui::Id::new(t!("shell-ask")),
+            egui::Id::new("ask"),
             &dialog.ask,
             crate::dialog::State {
                 values: &mut dialog.values,
@@ -5002,7 +5419,7 @@ impl RickUi {
             && let Err(error) = platform.set_text(text)
         {
             self.requests
-                .push(Request::Toast(Level::Error, error.to_string()));
+                .push(Request::Toast(Level::Error, ext::said(&error)));
         }
         if let Some((key, browse)) = decided.browse
             && dialog.browse.is_none()
@@ -5072,12 +5489,15 @@ impl RickUi {
         };
         let mut outcome: Option<bool> = None;
         let title = match &prompt.what {
-            NameFor::SaveLayout => "Save layout as".to_owned(),
-            NameFor::RenameLayout(name) => format!("Rename layout {name}"),
+            NameFor::SaveLayout => t!("shell-save-layout-as"),
+            NameFor::RenameLayout(name) => t!("shell-rename-layout", name = name.as_str()),
         };
-        let modal = egui::Modal::new(egui::Id::new(t!("shell-layout-name"))).show(ctx, |ui| {
+        let id = egui::Id::new("layout-name");
+        let modal = egui::Modal::new(id).show(ctx, |ui| {
             ui.set_width(360.0);
-            ui.heading(title);
+            ui.heading(
+                egui::RichText::new(title).font(crate::fonts::medium(crate::theme::TEXT_HEADING)),
+            );
             let output = egui::TextEdit::singleline(&mut prompt.input)
                 .hint_text(t!("shell-layout-name-2"))
                 .desired_width(f32::INFINITY)
@@ -5233,8 +5653,13 @@ impl RickUi {
                                     egui::vec2(20.0, 20.0),
                                     egui::Sense::hover(),
                                 );
+                                // An id of its own: of two buttons that share
+                                // one only the last answers.
+                                let mut own = ui.new_child(
+                                    egui::UiBuilder::new().id_salt(index).max_rect(rect),
+                                );
                                 let close = crate::properties::icon_button(
-                                    ui,
+                                    &mut own,
                                     rect,
                                     icons::CLOSE,
                                     &t!("jobs-dismiss"),
@@ -5362,7 +5787,19 @@ impl TabViewer for Viewer<'_> {
         let dragging = self.pane_drag.is_some();
         let mark = crate::drag::mark(ui);
         let rect = ui.max_rect();
+        let first = crate::focus::drawn(ui);
         self.pane(ui, *tab);
+        // The keys follow the focus into another pane, except into the
+        // preview, which never takes them from the explorer. The pane is the
+        // one that drew the control: one too narrow for its toolbar draws
+        // past its edge.
+        if crate::focus::gained_since(ui, first)
+            && let Some(pane) = self.app.model().pane_of(*tab)
+            && pane != self.focused
+            && !crate::dock::shows_preview(self.app.model(), pane)
+        {
+            self.requests.push(Request::FocusPane(pane));
+        }
         if !dragging && self.pane_drag.is_some_and(|drag| drag.tab == *tab) {
             let ctx = ui.ctx();
             let grab = ctx
@@ -5498,6 +5935,18 @@ impl RickUi {
                 .show_leaf_close_all_buttons(false)
                 .show_leaf_collapse_buttons(false)
                 .show_inside(ui, &mut viewer);
+            // A divider between two panes resizes them with the arrows
+            // while Shift or Mod is held.
+            if let Some(control) = crate::focus::holder(ctx)
+                && control.layer_id == ui.layer_id()
+                && ui.max_rect().contains(control.rect.center())
+                && w.dock
+                    .pane_rects(self.app.model())
+                    .iter()
+                    .all(|(_, pane)| !pane.contains(control.rect.center()))
+            {
+                crate::focus::keeps(ctx, control.id, crate::focus::Keys::HeldArrows);
+            }
             // The Preview tab's leaf, for tests.
             let model = self.app.model();
             w.preview_rect = model
@@ -5515,6 +5964,15 @@ impl RickUi {
                 });
         });
         let may_focus = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        let hand = ctx.input(|i| {
+            if i.pointer.any_released() {
+                Hand::LetGo
+            } else if i.pointer.any_down() {
+                Hand::Holds
+            } else {
+                Hand::Off
+            }
+        });
         let mut events = Vec::new();
         if self.pane_drag(ui, ctx, window) == Some(true) {
             // The model moved on: the tree follows it, there is nothing of
@@ -5527,6 +5985,7 @@ impl RickUi {
                 &mut self.app,
                 &mut events,
                 ctx.pointer_latest_pos(),
+                hand,
                 may_focus,
             );
         }
@@ -5781,6 +6240,7 @@ impl RickUi {
             self.windows.insert(window, state);
         }
         self.now = SystemTime::now();
+        self.follow_days();
         let mut events = Vec::new();
         if window == self.root
             && let Some(externals) = &mut self.externals
@@ -5840,8 +6300,11 @@ impl RickUi {
         self.handle_keys(ctx, window);
         self.apply_requests(ctx);
         // A closed console or comparison takes its view with it; dropping a
-        // console ends its shell.
+        // console ends its shell. A tab's view state and a pane's preview,
+        // which may be playing, go with them too.
         let model = self.app.model();
+        self.tabs.retain(|tab, _| model.tab(*tab).is_some());
+        self.previews.retain(|pane| model.pane(pane).is_some());
         self.views.retain(|tab, _| model.tab(*tab).is_some());
         self.consoles.retain(|tab, _| model.tab(*tab).is_some());
 
@@ -6021,6 +6484,9 @@ impl eframe::App for RickUi {
         self.settings.show(&ctx, &self.app, &mut self.requests);
         self.apply_requests(&ctx);
         self.sync_windows(&ctx);
+        for (pane, cells) in self.thumbnails.end_frame() {
+            self.handle(Command::ThumbnailsVisible { pane, cells });
+        }
     }
 
     fn on_exit(&mut self) {

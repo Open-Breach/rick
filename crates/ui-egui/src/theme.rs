@@ -144,8 +144,8 @@ scheme! {
     trash_high_text => "trash/high-text", "#a61b12", "#ff9c93";
     /// Cards, menus, the operations drawer, the tables in dialogues.
     bg_card => "bg/card", "#ffffff", "#2e2e2e";
-    /// The column header band, drive cards, the parent chip, hovered rows
-    /// and buttons, the tracks of the drawer's bars.
+    /// The breadcrumb bar of the focused pane, hovered rows and buttons,
+    /// the tracks of the drawer's bars.
     bg_subtle => "bg/subtle", "#ececec", "#333333";
     /// Text on `bg/selected-soft`.
     text_on_selected => "text/on-selected", "#1f528c", "#a9d2ff";
@@ -1106,7 +1106,7 @@ mod tests {
     fn the_pairs_meet_wcag_contrast() {
         for scheme in [&Scheme::LIGHT, &Scheme::DARK] {
             let s = scheme;
-            let text_pairs: [(&str, Color32, Color32); 29] = [
+            let text_pairs: [(&str, Color32, Color32); 30] = [
                 ("primary on window", s.text_primary, s.bg_window),
                 ("primary on panel", s.text_primary, s.bg_panel),
                 ("primary on pane", s.text_primary, s.bg_pane),
@@ -1151,6 +1151,11 @@ mod tests {
                 ("warning on dialog", s.status_warning, s.dialog_bg),
                 ("danger on card", s.status_danger, s.bg_card),
                 ("trash pills", s.trash_low_text, s.trash_low_bg),
+                (
+                    "trash pill on the current place",
+                    s.trash_low_text,
+                    s.bg_pane,
+                ),
                 ("button text", Scheme::ON_BUTTON, s.accent_button),
             ];
             for (what, fg, bg) in text_pairs {
@@ -1159,7 +1164,7 @@ mod tests {
             }
             assert!(contrast(s.trash_mid_text, s.trash_mid_bg) >= 4.5);
             assert!(contrast(s.trash_high_text, s.trash_high_bg) >= 4.5);
-            let control_pairs: [(&str, Color32, Color32); 17] = [
+            let control_pairs: [(&str, Color32, Color32); 22] = [
                 ("icon on window", s.icon_default, s.bg_window),
                 ("icon on panel", s.icon_default, s.bg_panel),
                 ("icon on pane", s.icon_default, s.bg_pane),
@@ -1170,6 +1175,7 @@ mod tests {
                 ("focus on pane", s.accent_focus, s.bg_pane),
                 ("focus on subtle", s.accent_focus, s.bg_subtle),
                 ("focus on soft", s.accent_focus, s.bg_selected_soft),
+                ("focus on inactive", s.accent_focus, s.bg_selected_inactive),
                 ("strong border on card", s.border_strong, s.bg_card),
                 ("strong border on pane", s.border_strong, s.bg_pane),
                 ("warning border on pane", s.status_warning_border, s.bg_pane),
@@ -1180,11 +1186,32 @@ mod tests {
                 ),
                 ("switch off on pane", s.bg_switch_off, s.bg_pane),
                 ("usage on track", s.accent_usage, s.bg_track),
+                ("folder on pane", s.accent_usage, s.bg_pane),
+                ("folder on subtle", s.accent_usage, s.bg_subtle),
+                ("folder on soft", s.accent_usage, s.bg_selected_soft),
+                ("folder on inactive", s.accent_usage, s.bg_selected_inactive),
                 ("button on dialog", s.accent_button, s.dialog_bg),
             ];
             for (what, fg, bg) in control_pairs {
                 let ratio = contrast(fg, bg);
                 assert!(ratio >= 3.0, "{}: {what} {ratio:.2}", s.name);
+            }
+        }
+    }
+
+    /// On the fill of the current place in the side panel the greys of a
+    /// drive's track and of the small Trash pill can hardly be seen, and
+    /// `bg/pane` can (specs/gui-side-panel.md *Current place*).
+    #[test]
+    fn the_ground_on_the_current_place_stands_out_from_it() {
+        for s in [&Scheme::LIGHT, &Scheme::DARK] {
+            let marked = s.bg_selected_inactive;
+            for grey in [s.bg_track, s.trash_low_bg] {
+                assert!(contrast(grey, marked) < 1.1, "{}", s.name);
+            }
+            assert!(contrast(s.bg_pane, marked) >= 1.2, "{}", s.name);
+            for usage in [s.accent_usage, s.status_warning, s.status_danger] {
+                assert!(contrast(usage, s.bg_pane) >= 3.0, "{}", s.name);
             }
         }
     }

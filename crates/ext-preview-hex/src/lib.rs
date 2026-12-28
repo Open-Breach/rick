@@ -11,8 +11,8 @@
 //! characters alike. Nothing here writes to the file.
 //!
 //! This crate is a plugin: it builds as a `cdylib` that the plugin host
-//! loads from `plugins/preview-hex/` through the entry point
-//! [`ext::plugin!`] declares, and as an `rlib` for the binary's opt-in
+//! loads from `plugins/preview-hex/` through the entry point its
+//! last lines declare, and as an `rlib` for the binary's opt-in
 //! `preview-hex` feature and the tests.
 
 // `deny`, not `forbid`: the entry point's `#[no_mangle]` carries its own
@@ -22,11 +22,11 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use ext::Text;
+use ext::i18n::number;
 use ext::{
     API_VERSION, Capabilities, ControlId, ControlValue, Extension, Frame, Icon, InfoSection,
     Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider, Reads, Registry,
-    RenderRequest, TextBlock, TextLayer, Transport, Version, async_trait,
+    RenderRequest, Text, TextBlock, TextLayer, Version, async_trait, t,
 };
 use types::{CancelToken, Entry, Error, ExtId, Location};
 
@@ -64,6 +64,7 @@ impl HexPreview {
                 id: ID,
                 name: "Hex preview",
                 description: "Shows any file as a hex dump with an ASCII column: the preview of last resort.",
+                icon: "CODE",
                 version: Version::parse(env!("CARGO_PKG_VERSION"))
                     .unwrap_or_else(|_| Version::new(0, 0, 0)),
                 api_version: API_VERSION,
@@ -72,6 +73,7 @@ impl HexPreview {
                 platforms: Platforms::ALL,
                 previews: &[],
                 markers: &[],
+                permissions: &[],
                 connections: &[],
                 commands: &[],
             },
@@ -85,13 +87,17 @@ impl Extension for HexPreview {
     }
 
     fn register(&self, reg: &mut Registry) -> Result<(), Error> {
-        reg.translations(&[("en", include_str!("../locales/en.ftl"))]);
+        reg.translations(&[
+            ("en", include_str!("../locales/en.ftl")),
+            ("de", include_str!("../locales/de.ftl")),
+        ]);
         reg.previewer(Arc::new(HexPreviewer));
         Ok(())
     }
 }
 
-ext::plugin!(|| Arc::new(HexPreview::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(|| Arc::new(HexPreview::new()) as Arc<dyn Extension>);
 
 /// Previews any file as a hex dump.
 #[derive(Debug, Default)]
@@ -193,7 +199,8 @@ pub fn dump(bytes: &[u8]) -> String {
         out.push_str("|\n");
     }
     if bytes.is_empty() {
-        out.push_str("(empty file)\n");
+        out.push_str(&t!("preview-hex-empty-file"));
+        out.push('\n');
     }
     out
 }
@@ -213,7 +220,7 @@ fn format_size(bytes: u64) -> String {
     if unit == 0 {
         format!("{bytes} B")
     } else {
-        format!("{value:.1} {}", UNITS[unit])
+        format!("{} {}", number(value, 1), UNITS[unit])
     }
 }
 
@@ -235,11 +242,11 @@ impl PreviewDoc for HexDoc {
     }
 
     fn sections(&self) -> Vec<InfoSection> {
-        let mut rows = vec![("Size".to_owned(), format_size(self.total))];
+        let mut rows = vec![(t!("preview-hex-size"), format_size(self.total))];
         if self.truncated {
-            rows.push(("Shown".to_owned(), format_size(self.shown as u64)));
+            rows.push((t!("preview-hex-shown"), format_size(self.shown as u64)));
         }
-        rows.push(("Rows".to_owned(), self.shown.div_ceil(ROW).to_string()));
+        rows.push((t!("preview-hex-rows"), self.shown.div_ceil(ROW).to_string()));
         vec![InfoSection {
             id: "file",
             title: Text("preview-hex-file-info"),
@@ -251,7 +258,10 @@ impl PreviewDoc for HexDoc {
     fn status(&self) -> Vec<String> {
         let mut facts = vec!["Hex".to_owned(), format_size(self.total)];
         if self.truncated {
-            facts.push(format!("first {} shown", format_size(self.shown as u64)));
+            facts.push(t!(
+                "preview-hex-first-shown",
+                size = format_size(self.shown as u64)
+            ));
         }
         facts
     }
@@ -263,18 +273,20 @@ impl PreviewDoc for HexDoc {
     fn set_control(&mut self, _id: ControlId, _value: ControlValue) -> Result<(), Error> {
         Err(Error::Unsupported("the hex view has no controls"))
     }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Without its messages a lookup answers with the key.
+    fn english() {
+        ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
+    }
+
     #[test]
     fn the_dump_has_offsets_hex_and_an_ascii_column() {
+        english();
         let text = dump(b"Hello, world! \x00\x01\x02ABC");
         let mut lines = text.lines();
         assert_eq!(
@@ -334,7 +346,7 @@ mod tests {
         std::fs::write(&path, [0u8, 1, 2, 3, 0x41, 0x42]).unwrap_or_else(|e| panic!("{e}"));
         let fake = Arc::new(platform::Fake::new().unwrap_or_else(|e| panic!("{e}")));
         let provider: Arc<dyn Provider> = Arc::new(vfs_local::LocalProvider::new(fake));
-        let loc = Location::new(vfs_local::PROVIDER_ID, platform::paths::from_path(&path));
+        let loc = Location::new(vfs_local::PROVIDER_ID, sys::paths::from_path(&path));
         let mut doc = runtime::block_on(HexPreviewer.open(&loc, provider, CancelToken::new()))
             .unwrap_or_else(|e| panic!("{e}"));
         let req = RenderRequest {

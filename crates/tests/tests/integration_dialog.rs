@@ -89,8 +89,26 @@ fn settle(harness: &mut Harness<'_, RickUi>) {
     }
 }
 
+/// Clicks the widget once it stays where it is: a dialog that has just
+/// opened takes a few frames to its place, and the check that opens it may
+/// have answered in the last one.
 fn click(harness: &mut Harness<'_, RickUi>, role: Role, label: &str) {
-    let at = harness.get_by_role_and_label(role, label).rect().center();
+    let place = |harness: &Harness<'_, RickUi>| {
+        let widget = harness.get_by_role_and_label(role, label);
+        widget.rect().center()
+    };
+    let mut at = place(harness);
+    let mut still = 0;
+    for _ in 0..30 {
+        harness.step();
+        let now = place(harness);
+        still = if now == at { still + 1 } else { 0 };
+        at = now;
+        if still == 3 {
+            break;
+        }
+    }
+    assert_eq!(still, 3, "{label} does not stay in its place");
     harness.event(egui::Event::PointerMoved(at));
     harness.step();
     for pressed in [true, false] {
@@ -232,7 +250,7 @@ fn the_dialog_opens_once_and_apply_sets_up_the_rows_that_are_on() {
         text.contains("[integration.items.dock-favourite]\nstate = \"declined\""),
         "{text}"
     );
-    drop(harness);
+    tests::quit(harness);
 
     // Started again: nothing to ask, the declined row included.
     let harness = start(&fake, config.path());
@@ -267,7 +285,7 @@ fn not_now_changes_nothing_and_dont_ask_again_silences_the_dialog() {
         status(&harness, Item::DockFavourite),
         Some(ItemStatus::Missing)
     );
-    drop(harness);
+    tests::quit(harness);
 
     // The next start asks again; Don't ask again with Not now stores
     // `ask = false` and nothing else.
@@ -287,7 +305,7 @@ fn not_now_changes_nothing_and_dont_ask_again_silences_the_dialog() {
     let settings = harness.state().app().settings_path().to_path_buf();
     let text = read_until(&settings, |text| text.contains("ask = false"));
     assert!(text.contains("[integration]"), "{text}");
-    drop(harness);
+    tests::quit(harness);
 
     // From then on the dialog stays closed, with rows still missing.
     let harness = start(&fake, config.path());
@@ -379,7 +397,7 @@ fn a_row_left_unanswered_is_asked_about_again() {
         Some(ItemStatus::Missing),
         "neither set up nor declined"
     );
-    drop(harness);
+    tests::quit(harness);
     let harness = start(&fake, config.path());
     assert!(open(&harness), "that one row is asked about again");
     harness.get_by_role_and_label(Role::CheckBox, "rick command in the terminal");

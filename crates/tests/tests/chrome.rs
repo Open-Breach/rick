@@ -744,6 +744,10 @@ fn the_icon_view_shows_thumbnails_for_pictures() {
 /// Icons view on a folder of pictures and a PDF: every thumbnail within
 /// 500 ms, no frame over 16.6 ms while they arrive (release; Linux asserts,
 /// the others print).
+///
+/// The folder opens in Icons by itself and has its pictures at the medium
+/// size then. What is timed is the change to the large size, in a window
+/// that shows every cell of it, counting only the pictures that come after.
 #[test]
 #[ignore = "timing; run with --ignored in release"]
 fn the_icon_view_thumbnails_arrive_within_500_ms_without_long_frames() {
@@ -754,34 +758,40 @@ fn the_icon_view_thumbnails_arrive_within_500_ms_without_long_frames() {
     for _ in 0..tests::bench::runs() {
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
         let drawable = picture_fixtures(dir.path(), 40);
-        let mut harness = harness_with(dir.path(), egui::vec2(1400.0, 900.0), previewers());
-        harness.key_press_modifiers(
-            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-            egui::Key::Num4,
-        );
-        harness.step();
-        let pane = harness.state().app().model().focused;
-        harness.state_mut().app_mut().handle(
-            app::Command::SetView {
-                pane,
-                mode: model::ViewMode::Icons(model::IconSize::ExtraLarge),
-            },
-            &mut Vec::new(),
-        );
         let drawable = if pdfium { drawable } else { drawable - 1 };
+        let mut harness = harness_with(dir.path(), egui::vec2(1920.0, 1200.0), previewers());
+        let pane = harness.state().app().model().focused;
+        let view = |harness: &mut Harness<'_, RickUi>, mode| {
+            harness
+                .state_mut()
+                .app_mut()
+                .handle(app::Command::SetView { pane, mode }, &mut Vec::new());
+        };
+        // Steps until `count` thumbnails are ready; how long each frame took.
+        let arrive = |harness: &mut Harness<'_, RickUi>, count: usize| {
+            let started = Instant::now();
+            let mut frames = Vec::new();
+            while harness.state().thumbnails().ready() < count {
+                assert!(
+                    started.elapsed() < Duration::from_secs(10),
+                    "only {} of {count} thumbnails",
+                    harness.state().thumbnails().ready()
+                );
+                let frame = Instant::now();
+                harness.step();
+                frames.push(frame.elapsed());
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            frames
+        };
+        arrive(&mut harness, drawable);
+        // Without cells on screen a late medium picture is not taken.
+        view(&mut harness, model::ViewMode::Details);
+        harness.step();
+        let before = harness.state().thumbnails().ready();
         let started = Instant::now();
-        let mut frames = Vec::new();
-        while harness.state().thumbnails().ready() < drawable {
-            assert!(
-                started.elapsed() < Duration::from_secs(10),
-                "only {} of {drawable} thumbnails",
-                harness.state().thumbnails().ready()
-            );
-            let frame = Instant::now();
-            harness.step();
-            frames.push(frame.elapsed());
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        view(&mut harness, model::ViewMode::Icons(model::IconSize::Large));
+        let frames = arrive(&mut harness, before + drawable);
         let took = started.elapsed();
         let longest = frames.iter().copied().max().unwrap_or_default();
         println!(
@@ -871,6 +881,41 @@ fn the_preview_toolbar_is_the_explorers_height_and_its_handle_drags_the_pane() {
         ),
         "the preview is left of the explorer"
     );
+}
+
+/// The hairline under the preview's toolbar goes on under the explorer's:
+/// one line at one height across both panes, which had ended at the
+/// preview.
+#[test]
+fn the_line_under_the_toolbar_runs_across_the_explorer_and_the_preview() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let mut harness = harness(dir.path(), egui::vec2(1400.0, 800.0));
+    let explorer = harness.state().app().model().focused;
+    harness
+        .state_mut()
+        .queue(ui_egui::Intent::ToggleInspector, explorer);
+    harness.step();
+    harness.step();
+    settle(&mut harness);
+
+    let preview = harness
+        .state()
+        .preview_rects()
+        .toolbar
+        .unwrap_or_else(|| panic!("no preview toolbar"));
+    let explorer = rect_of(&harness, explorer);
+    let below = preview.bottom()..=preview.bottom() + 1.0;
+    for (pane, across) in [
+        ("preview", preview.x_range()),
+        ("explorer", explorer.x_range()),
+    ] {
+        let band = egui::Rect::from_x_y_ranges(across, below.clone());
+        assert_eq!(
+            crate::footer::hairlines_in(&harness, band),
+            1,
+            "under the toolbar of the {pane}, at {band:?}"
+        );
+    }
 }
 
 /// Issue 337: `window.controls` `hidden` takes Rick's minimise, maximise

@@ -31,14 +31,15 @@ fn build() -> Build {
         contributors: "Claude\nSerge\nAda Lovelace\n",
         roles: "- Ada Lovelace — Analytical engines\n",
         plugins_dir: Some(PathBuf::from("/opt/rick/plugins")),
-        third_party: Some(vec![about::Component {
+        third_party: vec![about::Component {
             name: "egui".to_owned(),
             version: "0.36.2".to_owned(),
             license: "MIT".to_owned(),
             copyright: vec!["Emil Ernerfeldt".to_owned()],
             repository: "https://github.com/emilk/egui".to_owned(),
             text: "MIT License\n\nCopyright (c) 2018 Emil Ernerfeldt\n\nPermission is hereby granted, free of charge, to any person".to_owned(),
-        }]),
+        }]
+        .into(),
         plugin_licences: Vec::new(),
     }
 }
@@ -46,7 +47,7 @@ fn build() -> Build {
 /// A build with two crates and a plugin's licences, for the page.
 fn build_with_licences() -> Build {
     let mut build = build();
-    build.third_party = Some(vec![
+    build.third_party = vec![
         about::Component {
             name: "serde".to_owned(),
             version: "1.0.228".to_owned(),
@@ -57,10 +58,11 @@ fn build_with_licences() -> Build {
         },
         build
             .third_party
-            .as_ref()
+            .get()
             .and_then(|l| l.first().cloned())
             .unwrap_or_else(|| panic!("the egui entry")),
-    ]);
+    ]
+    .into();
     build.plugin_licences = vec![about::PluginLicences {
         name: "Probe".to_owned(),
         components: vec![about::Component {
@@ -80,11 +82,14 @@ fn plugins() -> Vec<app::Plugin> {
         app::Plugin {
             id: "git".to_owned(),
             name: "Git".to_owned(),
+            icon: String::new(),
             version: "0.3.0-dev".to_owned(),
             points: ext::Points::empty(),
             previews: Vec::new(),
             markers: Vec::new(),
             connections: Vec::new(),
+            unknown_kinds: Vec::new(),
+            permissions: Vec::new(),
             status: app::PluginStatus::Loaded,
             path: PathBuf::from("/opt/rick/plugins/git"),
             description: String::new(),
@@ -94,11 +99,14 @@ fn plugins() -> Vec<app::Plugin> {
         app::Plugin {
             id: "probe".to_owned(),
             name: "Probe".to_owned(),
+            icon: String::new(),
             version: "1.0.0".to_owned(),
             points: ext::Points::empty(),
             previews: Vec::new(),
             markers: Vec::new(),
             connections: Vec::new(),
+            unknown_kinds: Vec::new(),
+            permissions: Vec::new(),
             status: app::PluginStatus::Disabled,
             path: PathBuf::from("/home/me/.config/rick/plugins/probe"),
             description: String::new(),
@@ -168,9 +176,13 @@ fn click_at(harness: &mut Harness<'_, RickUi>, at: egui::Pos2) {
     harness.step();
 }
 
+/// Clicks the button `label` of the dialogue: the toolbar behind it, drawn
+/// before, has a *Back* of its own.
 fn click_button(harness: &mut Harness<'_, RickUi>, label: &str) {
     let at = harness
-        .get_by_role_and_label(Role::Button, label)
+        .get_all_by_role_and_label(Role::Button, label)
+        .last()
+        .unwrap_or_else(|| panic!("no button {label}"))
         .rect()
         .center();
     click_at(harness, at);
@@ -285,10 +297,10 @@ fn the_licence_card_counts_and_loaded_plugins_opens_the_extensions_screen() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let (mut harness, _fake) = harness(dir.path());
     open(&mut harness);
-    // One crate and the nine bundled runtimes; two plugins, one from
+    // One crate and the ten bundled runtimes; two plugins, one from
     // outside the release's plugins folder.
-    assert_eq!(harness.state().about().component_count(), Some(10));
-    harness.get_by_label_contains("10 components");
+    assert_eq!(harness.state().about().component_count(), Some(11));
+    harness.get_by_label_contains("11 components");
     harness.get_by_label_contains("2 plugins · 1 third-party");
     assert!(!harness.state().extensions_open());
     click_button(&mut harness, "Loaded plugins");
@@ -334,8 +346,8 @@ fn licences_search<'h>(harness: &'h Harness<'_, RickUi>) -> egui_kittest::Node<'
 /// Opens the dialog and its Third-party licences page.
 fn open_licences(harness: &mut Harness<'_, RickUi>) {
     open(harness);
-    // Two crates, nine bundled runtimes and the plugin's one entry.
-    assert_eq!(harness.state().about().component_count(), Some(12));
+    // Two crates, ten bundled runtimes and the plugin's one entry.
+    assert_eq!(harness.state().about().component_count(), Some(13));
     click_button(harness, "Third-party licences");
     assert!(harness.state().about().licences_page().is_some());
 }
@@ -358,7 +370,7 @@ fn the_third_party_page_lists_the_sections_and_opens_one_row_at_a_time() {
     ] {
         harness.get_by_role_and_label(Role::Button, row);
     }
-    harness.get_by_label_contains("12 components, 8 licence types");
+    harness.get_by_label_contains("13 components, 9 licence types");
 
     // A row opens in place with its copyright line and text; another row
     // replaces it (one at the top, so the open text does not scroll the
@@ -490,6 +502,9 @@ fn the_licence_file_names_the_bundled_components_with_their_texts() {
     let output = std::process::Command::new("python3")
         .arg(root.join(".github/scripts/bundled-licenses.py"))
         .arg(root.join("about/bundled.toml"))
+        // What Windows gives a redirected output, on every platform: the
+        // file is UTF-8 all the same.
+        .env("PYTHONIOENCODING", "cp1252")
         .output();
     let output = match output {
         Ok(output) => output,
@@ -505,7 +520,9 @@ fn the_licence_file_names_the_bundled_components_with_their_texts() {
     );
     // Python ends the lines of what it prints as the platform does, with
     // `\r\n` on Windows; what is checked is the text.
-    let text = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
+    let text = String::from_utf8(output.stdout)
+        .unwrap_or_else(|e| panic!("not UTF-8: {e}"))
+        .replace("\r\n", "\n");
     assert!(text.contains("\n## Bundled components\n"), "no section");
 
     let bundled = about::bundled();
@@ -514,6 +531,7 @@ fn the_licence_file_names_the_bundled_components_with_their_texts() {
         "Rust standard library",
         "Ubuntu Light",
         "Phosphor Icons",
+        "Syntax grammars of bat",
     ] {
         assert!(bundled.iter().any(|c| c.name == name), "{name} is bundled");
     }

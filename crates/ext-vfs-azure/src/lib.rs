@@ -23,8 +23,8 @@
 //! ([`AzureConnections`]). Requests are signed with the *Shared Key*
 //! scheme ([`sign`]) and travel over rustls with ring.
 //!
-//! The extension takes the platform from the registry it registers with
-//! ([`Registry::platform`]) for the keychain; without one it refuses to
+//! The extension takes the host's services from the registry it registers with
+//! ([`Registry::host`]) for the keychain; without one it refuses to
 //! register. It builds as a `cdylib` the plugin host loads from
 //! `plugins/vfs-azure/` and as an `rlib` for the binary's opt-in
 //! `vfs-azure` feature and the tests.
@@ -160,6 +160,7 @@ impl AzureExtension {
                 id: ID,
                 name: "Azure Blob",
                 description: "Browse Azure Blob Storage accounts as folders. Containers appear at the root; copy and move inside one account run server-side.",
+                icon: "CLOUD",
                 version: Version::parse(env!("CARGO_PKG_VERSION"))
                     .unwrap_or_else(|_| Version::new(0, 0, 0)),
                 api_version: API_VERSION,
@@ -168,9 +169,11 @@ impl AzureExtension {
                 platforms: Platforms::ALL,
                 previews: &[],
                 markers: &[],
+                permissions: &[ext::permission::NETWORK, ext::permission::CREDENTIALS],
                 connections: &[ConnectionSpec {
+                    provider: PROVIDER_ID,
                     section: ConnectionSection::Cloud,
-                    title: "Azure Blob",
+                    title: "Azure Blob Storage",
                 }],
                 commands: &[],
             },
@@ -184,21 +187,28 @@ impl Extension for AzureExtension {
     }
 
     fn register(&self, reg: &mut Registry) -> Result<(), Error> {
-        reg.translations(&[("en", include_str!("../locales/en.ftl"))]);
-        let platform = reg
-            .platform()
+        reg.translations(&[
+            ("en", include_str!("../locales/en.ftl")),
+            ("de", include_str!("../locales/de.ftl")),
+        ]);
+        let host = reg
+            .host()
             .ok_or(Error::Unsupported(
-                "the Azure provider needs the platform services the host lends",
+                "the Azure provider needs the services the host lends",
             ))?
             .clone();
-        let connections = Arc::new(AzureConnections::new(platform));
+        let connections = Arc::new(AzureConnections::new(host));
         reg.provider(Arc::new(AzureProvider::new(Arc::clone(&connections))) as Arc<dyn Provider>);
         reg.connector(connections as Arc<dyn Connector>);
         Ok(())
     }
 }
 
-ext::plugin!(|| Arc::new(AzureExtension::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(
+    || Arc::new(AzureExtension::new()) as Arc<dyn Extension>,
+    protocol_min = 2
+);
 
 #[cfg(test)]
 mod tests;

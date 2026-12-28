@@ -858,7 +858,7 @@ impl AppImageFixture {
     pub fn write(self, dir: &Path) -> io::Result<PathBuf> {
         let path = dir.join(self.file_name());
         std::fs::write(&path, self.bytes()?)?;
-        ext::platform::fs::set_unix_mode(&path, 0o644)?;
+        sys::fs::set_unix_mode(&path, 0o644)?;
         Ok(path)
     }
 }

@@ -64,9 +64,10 @@ pub fn show(ui: &mut egui::Ui, compare: &Arc<Compare>, requests: &mut Vec<Reques
         ui.vertical_centered(|ui| {
             ui.add_space(24.0);
             ui.spinner();
-            ui.label(format!(
-                "Comparing {} with {}…",
-                compare.left, compare.right
+            ui.label(t!(
+                "compare-comparing",
+                left = compare.left.as_str(),
+                right = compare.right.as_str()
             ));
         });
         ui.ctx().request_repaint_after(Duration::from_millis(150));
@@ -88,14 +89,16 @@ pub fn show(ui: &mut egui::Ui, compare: &Arc<Compare>, requests: &mut Vec<Reques
             Diff::Binary { identical } => {
                 ui.vertical_centered(|ui| {
                     ui.add_space(24.0);
-                    ui.label(if *identical {
-                        format!("{} and {} are identical", compare.left, compare.right)
+                    let key = if *identical {
+                        "compare-identical"
                     } else {
-                        format!(
-                            "{} and {} are binary files and differ",
-                            compare.left, compare.right
-                        )
-                    });
+                        "compare-binary-differ"
+                    };
+                    ui.label(t!(
+                        key,
+                        left = compare.left.as_str(),
+                        right = compare.right.as_str()
+                    ));
                 });
             }
         },
@@ -114,9 +117,9 @@ fn show_text(ui: &mut egui::Ui, compare: &Compare, diff: &TextDiff) {
         });
     });
     ui.weak(if changed == 0 {
-        "The files are identical".to_owned()
+        t!("compare-files-identical")
     } else {
-        format!("{changed} changed lines")
+        t!("compare-changed-lines", count = changed)
     });
     ui.separator();
     let font = egui::TextStyle::Monospace.resolve(ui.style());
@@ -176,12 +179,12 @@ fn show_text(ui: &mut egui::Ui, compare: &Compare, diff: &TextDiff) {
 }
 
 /// The word for a status, and whether the row differs.
-fn status_text(status: RowStatus) -> (&'static str, bool) {
+fn status_text(status: RowStatus) -> (String, bool) {
     match status {
-        RowStatus::Same => ("same", false),
-        RowStatus::Added => ("only on the right", true),
-        RowStatus::Removed => ("only on the left", true),
-        RowStatus::Changed => ("differs", true),
+        RowStatus::Same => (t!("compare-same"), false),
+        RowStatus::Added => (t!("compare-only-right"), true),
+        RowStatus::Removed => (t!("compare-only-left"), true),
+        RowStatus::Changed => (t!("compare-differs"), true),
     }
 }
 
@@ -191,7 +194,7 @@ fn side_text(side: Option<&ext::Side>) -> String {
     };
     let mut parts = Vec::new();
     if side.is_dir {
-        parts.push("folder".to_owned());
+        parts.push(t!("compare-folder"));
     } else {
         parts.push(format::size(side.size));
     }
@@ -215,9 +218,13 @@ fn show_folders(ui: &mut egui::Ui, diff: &FolderDiff, requests: &mut Vec<Request
         ui.strong(crate::paths::text_of(&diff.right));
     });
     ui.weak(if differing == 0 {
-        "The folders hold the same names, sizes and dates".to_owned()
+        t!("compare-folders-same")
     } else {
-        format!("{differing} of {} entries differ", diff.rows.len())
+        t!(
+            "compare-entries-differ",
+            count = differing,
+            total = diff.rows.len()
+        )
     });
     ui.separator();
     let scheme = theme::scheme(ui);

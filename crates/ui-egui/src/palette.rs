@@ -1,14 +1,13 @@
 //! The command list behind the search box's command mode: every action and
 //! UI intent, fuzzy-matched, recently used first.
 
-use std::sync::Arc;
-
 use app::App;
 use ext::t;
-use ext::{Action, Availability, Invocation};
+use ext::{Availability, Invocation};
 use model::{PaneId, TimelineState};
 
-use crate::keys::{Intent, KeyMap, UI_INTENTS};
+use crate::keys::{Category, Intent, KeyMap, UI_INTENTS};
+use crate::menus::MenuContext;
 
 /// One row of the palette.
 #[derive(Debug, Clone)]
@@ -28,22 +27,34 @@ pub struct Item {
 /// Everything the command mode offers for `pane`, unsorted.
 #[must_use]
 pub fn items(app: &App, keys: &KeyMap, pane: PaneId, recents: &[Intent]) -> Vec<Item> {
-    let ctx = app.action_ctx(pane, Invocation::Palette);
+    items_about(app, keys, pane, recents, &mut None)
+}
+
+/// [`items`], for a list that is drawn in every frame: `about` is what it
+/// is about, kept between them.
+pub(crate) fn items_about(
+    app: &App,
+    keys: &KeyMap,
+    pane: PaneId,
+    recents: &[Intent],
+    about: &mut Option<MenuContext>,
+) -> Vec<Item> {
     let recency = |intent: Intent| recents.iter().position(|r| *r == intent);
-    let mut items: Vec<Item> = app
-        .registry()
-        .actions()
+    let actions = app.registry().actions();
+    let answers = MenuContext::of_pane(about, app, pane, Invocation::Palette)
+        .map(|about| about.answers(actions));
+    let mut items: Vec<Item> = actions
         .iter()
-        .filter_map(|action: &Arc<dyn Action>| {
+        .filter_map(|action| {
             let intent = Intent::Action(action.id());
-            let disabled = match ctx.as_ref().map(|c| action.availability(c)) {
-                Some(Availability::Enabled) => None,
-                Some(Availability::Disabled(why)) => Some(why),
-                Some(Availability::Hidden) | None => return None,
+            let disabled = match answers.as_ref()?.of(action.id()) {
+                Availability::Enabled => None,
+                Availability::Disabled(why) => Some(why.clone()),
+                Availability::Hidden => return None,
             };
             Some(Item {
                 intent,
-                label: action.label(),
+                label: action.label().get(),
                 shortcut: keys.text_for(intent),
                 disabled,
                 recency: recency(intent),
@@ -53,10 +64,10 @@ pub fn items(app: &App, keys: &KeyMap, pane: PaneId, recents: &[Intent]) -> Vec<
     items.extend(
         UI_INTENTS
             .iter()
-            .filter(|spec| spec.group != "List")
+            .filter(|spec| spec.category != Category::List)
             .map(|spec| Item {
                 intent: spec.intent,
-                label: spec.label.to_owned(),
+                label: spec.name(),
                 shortcut: keys.text_for(spec.intent),
                 disabled: disabled(app, pane, spec.intent),
                 recency: recency(spec.intent),
@@ -70,7 +81,7 @@ pub fn items(app: &App, keys: &KeyMap, pane: PaneId, recents: &[Intent]) -> Vec<
             .filter_map(|(index, name)| u16::try_from(index).ok().map(|i| (i, name)))
             .map(|(index, name)| Item {
                 intent: Intent::Layout(index),
-                label: format!("Layout: {name}"),
+                label: t!("palette-layout", name = name.as_str()),
                 shortcut: None,
                 disabled: None,
                 recency: recency(Intent::Layout(index)),
@@ -80,14 +91,20 @@ pub fn items(app: &App, keys: &KeyMap, pane: PaneId, recents: &[Intent]) -> Vec<
 }
 
 /// Why a UI intent cannot run in `pane` now: *Toggle timeline* where no
-/// source offers one, or where the folder has no earlier states.
+/// source offers one, or where the folder has no earlier states;
+/// *Calculate size* where no folder is selected that can be counted; the
+/// groupings in a view that shows no groups.
 fn disabled(app: &App, pane: PaneId, intent: Intent) -> Option<String> {
-    if intent != Intent::ToggleTimeline {
-        return None;
-    }
-    match app.model().timeline(pane) {
-        TimelineState::None => Some(t!("timeline-no-source")),
-        TimelineState::Empty => Some(t!("timeline-empty")),
+    let tab = || app.model().active_tab(pane).map(|(_, tab)| tab);
+    match intent {
+        Intent::ToggleTimeline => match app.model().timeline(pane) {
+            TimelineState::None => Some(t!("timeline-no-source")),
+            TimelineState::Empty => Some(t!("timeline-empty")),
+            _ => None,
+        },
+        Intent::CalculateSize => (!tab().is_some_and(|t| t.selected().any(app::has_contents)))
+            .then(|| t!("calculate-size-no-folder")),
+        Intent::GroupBy(_) => tab().and_then(|t| crate::groups::why_not(t.view)),
         _ => None,
     }
 }

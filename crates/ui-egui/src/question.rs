@@ -21,7 +21,7 @@ use types::{Answer, QuestionId, QuestionKind};
 
 use crate::shell::Request;
 use crate::theme::{self, TEXT_BODY};
-use crate::{dialog, icons, widgets};
+use crate::{dialog, widgets};
 
 /// The dialogue's width.
 const WIDTH: f32 = 460.0;
@@ -58,7 +58,7 @@ pub fn show(ctx: &egui::Context, app: &App, state: &mut DialogState, requests: &
     dialog::modal(ctx, egui::Id::new("question"), WIDTH, |ui| {
         let warning = question
             .warning
-            .then(|| Header::new(HeaderIcon::Glyph(icons::FAILED)));
+            .then(|| Header::new(HeaderIcon::Glyph("WARNING")));
         dialog::header(ui, &question.title, warning.as_ref(), false);
         answer = match &question.kind {
             QuestionKind::Choice { options, default } => {

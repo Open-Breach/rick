@@ -27,7 +27,8 @@ use types::Error;
 use crate::traits::{MountWatch, MountsChanged, Volume, VolumeKind};
 
 /// File system types that are the kernel's own interfaces and hold no
-/// files of the user's: never listed.
+/// files of the user's: never listed. `GVfs`' mount is among them because
+/// what is listed is what it holds, each share on its own ([`list`]).
 const KERNEL: &[&str] = &[
     "autofs",
     "binfmt_misc",
@@ -173,6 +174,35 @@ fn disk_of(device: &str) -> Option<String> {
             .to_owned()
     };
     (!disk.is_empty()).then_some(disk)
+}
+
+/// Whether a disk that a user can plug in is there with something on it,
+/// by `/sys/block` at `sys`: one the kernel calls removable, or one on
+/// USB, `FireWire` or a card reader. Asking this costs next to nothing, so
+/// udisks is asked for its drives only when it may have one to offer.
+pub(super) fn has_pluggable_disk(sys: &Path) -> bool {
+    let read = |disk: &Path, name: &str| {
+        fs::read_to_string(disk.join(name)).map_or_default(|text| text.trim().to_owned())
+    };
+    let Ok(disks) = fs::read_dir(sys) else {
+        return false;
+    };
+    disks.flatten().map(|entry| entry.path()).any(|disk| {
+        if matches!(read(&disk, "size").as_str(), "" | "0") {
+            // A card reader without a card, a drive without a disc.
+            return false;
+        }
+        // The disk's own folder names the way to it, bus by bus.
+        let bus = fs::canonicalize(&disk).unwrap_or_default();
+        let pluggable = |part: std::path::Component<'_>| {
+            let part = part.as_os_str().to_string_lossy();
+            ["usb", "mmc", "fw"].iter().any(|bus| {
+                part.strip_prefix(bus)
+                    .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+            })
+        };
+        read(&disk, "removable") == "1" || bus.components().any(pluggable)
+    })
 }
 
 /// Whether the kernel flags the disk behind `device` as removable.
@@ -359,17 +389,55 @@ fn volumes_from(
     out
 }
 
-/// Every mounted volume the user can browse, the system disk first and the
-/// system volumes last.
+/// Every mounted volume the user can browse, the system disk first, then
+/// the shares the desktop is connected to, the system volumes last.
 pub(super) fn list() -> Result<Vec<Volume>, Error> {
     let text = fs::read_to_string("/proc/mounts").map_err(Error::from_io)?;
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .filter(|home| home.is_absolute());
-    Ok(volumes_from(&text, home.as_deref(), &crate::volumes::space))
+    Ok(volumes_and_shares(
+        &text,
+        home.as_deref(),
+        &crate::volumes::space,
+    ))
 }
 
-/// Runs a command and turns a failure into an error carrying what it said.
+/// [`volumes_from`] the mount table `text`, with the shares `GVfs` shows in
+/// its own mounts after the drives.
+fn volumes_and_shares(
+    text: &str,
+    home: Option<&Path>,
+    space: &dyn Fn(&Path) -> Option<(u64, u64)>,
+) -> Vec<Volume> {
+    let mut volumes = volumes_from(text, home, space);
+    let mut shares: Vec<Volume> = gvfs_mounts_of(text)
+        .iter()
+        .flat_map(|mount| super::gvfs::shares_in(mount))
+        .collect();
+    if !shares.is_empty() {
+        shares.sort_by(|a, b| a.mount_point.cmp(&b.mount_point));
+        let at = volumes.partition_point(|volume| !volume.system);
+        volumes.splice(at..at, shares);
+    }
+    volumes
+}
+
+/// Where `GVfs` shows its connections, by the mount table `text`: one
+/// mount per user. It is never a volume itself, see [`KERNEL`].
+fn gvfs_mounts_of(text: &str) -> Vec<PathBuf> {
+    parse(text)
+        .into_iter()
+        .filter(|line| line.fs_type == "fuse.gvfsd-fuse")
+        .map(|line| line.mount_point)
+        .collect()
+}
+
+/// [`gvfs_mounts_of`] the system's mount table.
+pub(super) fn gvfs_mounts() -> Vec<PathBuf> {
+    gvfs_mounts_of(&fs::read_to_string("/proc/mounts").unwrap_or_default())
+}
+
 /// Listens for mounts and unmounts and calls `changed` on each, until the
 /// returned watch is dropped.
 ///
@@ -1001,6 +1069,90 @@ remote:photos /home/serge/Photos fuse.rclone rw,nosuid,nodev,relatime,user_id=10
         assert_eq!(app_images, ["/tmp/.mount_t3-codgOBDJn"]);
         let volumes = volumes_from(SAMPLE, None, &|_| None);
         assert!(!volumes.iter().any(Volume::is_app_image), "{volumes:?}");
+    }
+
+    /// A share opened in Nautilus is a folder of one FUSE mount: the mount
+    /// is no volume, each of its shares is one under Network.
+    #[test]
+    fn the_shares_the_desktop_is_connected_to_are_listed_one_by_one() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let mount = dir.path().join("gvfs");
+        let projects = mount.join("smb-share:server=nas,share=projects,user=ann");
+        for folder in [
+            projects.clone(),
+            mount.join("dav:host=cloud.example.org,ssl=true"),
+            mount.join("mtp:host=Phone"),
+        ] {
+            fs::create_dir_all(folder).unwrap_or_else(|e| panic!("{e}"));
+        }
+        let table = format!(
+            "/dev/nvme0n1p2 / ext4 rw 0 0\n\
+             /dev/nvme0n1p1 /boot vfat rw 0 0\n\
+             gvfsd-fuse {} fuse.gvfsd-fuse rw,user_id=1000 0 0\n\
+             gvfsd-fuse /nonexistent/gvfs fuse.gvfsd-fuse rw,user_id=1001 0 0\n",
+            mount.display()
+        );
+        let listed = || volumes_and_shares(&table, None, &|_| Some((2, 1)));
+        let names = |volumes: &[Volume]| -> Vec<(String, VolumeKind)> {
+            volumes.iter().map(|v| (v.name.clone(), v.kind)).collect()
+        };
+        let volumes = listed();
+        assert_eq!(
+            names(&volumes),
+            [
+                ("System".to_owned(), VolumeKind::Fixed),
+                ("cloud.example.org".to_owned(), VolumeKind::Network),
+                ("projects on nas".to_owned(), VolumeKind::Network),
+                ("boot".to_owned(), VolumeKind::Fixed),
+            ]
+        );
+        let share = &volumes[2];
+        assert_eq!(share.mount_point, projects);
+        assert_eq!(share.fs_type, "smb");
+        assert!(share.can_disconnect() && !share.system);
+        // Nothing is asked of the host for the list.
+        assert_eq!((share.total, share.free), (None, None));
+        // Disconnected somewhere else: gone here.
+        fs::remove_dir(&projects).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(listed().len(), 3);
+    }
+
+    #[test]
+    fn udisks_is_asked_only_where_a_disk_can_be_plugged_in() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let sys = dir.path().join("block");
+        fs::create_dir_all(&sys).unwrap_or_else(|e| panic!("{e}"));
+        let disk = |bus: &str, name: &str, removable: &str, size: &str| {
+            let own = dir
+                .path()
+                .join("devices")
+                .join(bus)
+                .join("block")
+                .join(name);
+            fs::create_dir_all(&own).unwrap_or_else(|e| panic!("{e}"));
+            for (file, text) in [("removable", removable), ("size", size)] {
+                fs::write(own.join(file), format!("{text}\n")).unwrap_or_else(|e| panic!("{e}"));
+            }
+            std::os::unix::fs::symlink(&own, sys.join(name)).unwrap_or_else(|e| panic!("{e}"));
+        };
+        let unplug = |name: &str| {
+            fs::remove_file(sys.join(name)).unwrap_or_else(|e| panic!("{e}"));
+        };
+        assert!(!has_pluggable_disk(&dir.path().join("nowhere")));
+        disk("pci0000:00/0000:00:17.0/ata1/host0", "sda", "0", "1000");
+        disk("virtual", "loop0", "0", "8");
+        disk("pci0000:00/ata2/host1", "sr0", "1", "0");
+        assert!(!has_pluggable_disk(&sys));
+        // A stick, a USB disk that does not call itself removable, a card.
+        disk("pci0000:00/usb2/2-1/host6", "sdb", "1", "1000");
+        assert!(has_pluggable_disk(&sys));
+        unplug("sdb");
+        assert!(!has_pluggable_disk(&sys));
+        disk("pci0000:00/usb2/2-2/host7", "sdc", "0", "1000");
+        assert!(has_pluggable_disk(&sys));
+        unplug("sdc");
+        disk("platform/mmc_host/mmc0/mmc0:0001", "mmcblk0", "0", "1000");
+        assert!(has_pluggable_disk(&sys));
     }
 
     #[test]

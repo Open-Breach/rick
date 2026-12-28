@@ -251,7 +251,7 @@ impl HashDialog {
         let verdict = verdict(&hashes, &expected);
         let mut asked = Asked::default();
         let modal = dialog::modal(ctx, egui::Id::new("hash"), WIDTH, |ui| {
-            let header = Header::new(HeaderIcon::Glyph(icons::HASH)).subtitle(subtitle(&hashes));
+            let header = Header::new(HeaderIcon::Glyph("HASH")).subtitle(subtitle(&hashes));
             if dialog::header(ui, &t!("hash-title"), Some(&header), true) {
                 asked.close = true;
             }
@@ -305,7 +305,7 @@ impl HashDialog {
         if let Some(text) = asked.copy
             && let Err(error) = app.platform().set_text(&text)
         {
-            requests.push(Request::Toast(Level::Error, error.to_string()));
+            requests.push(Request::Toast(Level::Error, ext::said(&error)));
         }
         if let Some(id) = asked.cancel {
             requests.push(Request::Command(Command::CancelJob(id)));
@@ -399,7 +399,7 @@ fn verdict_pill(
 ) {
     let galley =
         ui.painter()
-            .layout_no_wrap(text.to_owned(), FontId::proportional(theme::TEXT_CAPS), fg);
+            .layout_no_wrap(text.to_owned(), crate::fonts::medium(theme::TEXT_CAPS), fg);
     let glyph_room = if glyph.is_some() { 12.0 + 4.0 } else { 0.0 };
     let size = vec2(galley.size().x + glyph_room + 16.0, 22.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
@@ -664,7 +664,7 @@ fn busy(ui: &mut egui::Ui, progress: Option<&Progress>, rate: Option<f64>, still
     let line_y = rect.bottom() - 28.0;
     let head = ui.painter().layout_no_wrap(
         t!("hash-hashing"),
-        FontId::proportional(TEXT_BODY),
+        crate::fonts::medium(TEXT_BODY),
         scheme.text_primary,
     );
     let head_width = head.size().x;
@@ -870,6 +870,7 @@ mod tests {
 
     #[test]
     fn the_detail_line_grows_with_what_is_known() {
+        crate::english();
         let progress = Progress::Bytes {
             done: 64 << 20,
             total: Some(343 << 20),

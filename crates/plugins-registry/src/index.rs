@@ -89,8 +89,8 @@ pub struct Plugin {
     pub description: String,
     /// Who publishes it.
     pub publisher: String,
-    /// What Rick keeps about its own plugins: the extension points and
-    /// the triggers.
+    /// What Rick keeps about its own plugins: the extension points, the
+    /// icon and the triggers.
     pub meta: Meta,
     /// Every file the registry has of the plugin.
     pub builds: Vec<Build>,
@@ -103,6 +103,9 @@ pub struct Meta {
     /// The extension points the plugin fills, as `plugin.toml` names
     /// them: `provider`, `previewer`, `action`.
     pub points: Vec<String>,
+    /// The name of the plugin's icon; empty when the entry names none, as
+    /// one published before Rick wrote it does.
+    pub icon: String,
     /// What the plugin is for (specs/plugin-distribution.md §5).
     pub triggers: Triggers,
 }
@@ -116,7 +119,7 @@ pub struct Triggers {
     pub previews: Vec<String>,
     /// The names of an entry that make a folder the plugin's business.
     pub markers: Vec<String>,
-    /// The kinds of connection it adds to *Add…* in the side panel.
+    /// The kinds of connection it adds to *Connect…* in the side panel.
     pub connections: Vec<Connection>,
 }
 
@@ -130,18 +133,25 @@ pub struct Connection {
     pub title: String,
 }
 
-/// One file of a plugin: a package for one platform, built with one
-/// release of Rick.
+/// One file of a plugin: a package for one platform.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(default)]
 pub struct Build {
     /// The plugin's own version.
     pub version: String,
-    /// The release of Rick the plugin was built with.
+    /// The release of Rick the plugin came with. For a build without a
+    /// `protocol` it is the only one that loads it.
     pub app_version: String,
-    /// Rick's plugin interface version at that release. Carried and
-    /// shown; it decides nothing while [`Plugin::fitting`] is stricter.
+    /// Rick's plugin interface version at that release. It decides
+    /// nothing.
     pub api_version: u32,
+    /// The protocol of the C interface the plugin was built with
+    /// (specs/plugin-boundary.md §8). None for a build of a release before
+    /// 0.7.0, which shares libraries with the Rick it was built with.
+    pub protocol: Option<u32>,
+    /// The oldest protocol it works with; `protocol` when the entry names
+    /// none.
+    pub protocol_min: Option<u32>,
     /// The platform, named as the release archives are: `linux-x64`.
     pub platform: String,
     /// Where the package is downloaded from.
@@ -152,12 +162,40 @@ pub struct Build {
     pub sha256: String,
 }
 
+/// The Rick a build has to fit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Host<'a> {
+    /// Its platform, named as a build names its own.
+    pub platform: &'a str,
+    /// Its version.
+    pub rick: &'a str,
+    /// The newest and the oldest protocol it speaks with a plugin; none
+    /// for one that loads only what was built with it.
+    pub protocols: Option<(u32, u32)>,
+}
+
+impl Host<'_> {
+    /// Whether this Rick loads `build` (specs/plugin-boundary.md §8): on
+    /// its platform, and with a protocol both speak. A build without one
+    /// loads in the release it was made with, compared as whole strings.
+    #[must_use]
+    pub fn loads(&self, build: &Build) -> bool {
+        build.platform == self.platform
+            && match build.protocol {
+                Some(protocol) => self.protocols.is_some_and(|(newest, oldest)| {
+                    build.protocol_min.unwrap_or(protocol) <= newest && protocol >= oldest
+                }),
+                None => build.app_version == self.rick,
+            }
+    }
+}
+
 /// A plugin of the registry with its build that fits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Offered<'a> {
     /// The plugin.
     pub plugin: &'a Plugin,
-    /// Its build for the platform and the Rick that were asked for.
+    /// Its build for the Rick that was asked for.
     pub build: &'a Build,
 }
 
@@ -168,8 +206,8 @@ pub enum Offer<'a> {
     /// The Rick's version has a pre-release part (`0.6.0-dev`): nothing
     /// fits it.
     PreRelease,
-    /// The Rick is older than the registry's oldest release: its plugins
-    /// are no longer published.
+    /// Nothing fits, and the Rick is older than the registry's oldest
+    /// release: its plugins are no longer published.
     TooOld,
     /// The plugins with a build that fits, in the index's order. Empty
     /// when the registry has none for this Rick, which is not said to be
@@ -214,15 +252,13 @@ fn parsed(version: &str) -> Option<semver::Version> {
 }
 
 impl Plugin {
-    /// The build that fits a Rick of version `rick` on `platform`: the
-    /// one whose `platform` and `app_version` are exactly these, compared
-    /// as whole strings. Should a release publish a plugin twice, the
-    /// build with the higher plugin version is the one.
+    /// The build for `host`: of those it loads, the one with the highest
+    /// plugin version.
     #[must_use]
-    pub fn fitting(&self, platform: &str, rick: &str) -> Option<&Build> {
+    pub fn fitting(&self, host: Host<'_>) -> Option<&Build> {
         self.builds
             .iter()
-            .filter(|build| build.platform == platform && build.app_version == rick)
+            .filter(|build| host.loads(build))
             .max_by(|a, b| match (parsed(&a.version), parsed(&b.version)) {
                 (Some(a), Some(b)) => a.cmp(&b),
                 _ => a.version.cmp(&b.version),
@@ -300,25 +336,26 @@ impl Index {
             .min()
     }
 
-    /// What the registry has for a Rick of version `rick` on `platform`.
+    /// What the registry has for `host`.
     #[must_use]
-    pub fn offer(&self, platform: &str, rick: &str) -> Offer<'_> {
-        if is_pre_release(rick) {
+    pub fn offer(&self, host: Host<'_>) -> Offer<'_> {
+        if is_pre_release(host.rick) {
             return Offer::PreRelease;
         }
-        if let (Some(rick), Some(oldest)) = (parsed(rick), self.oldest_release())
+        let plugins: Vec<_> = self
+            .plugins()
+            .iter()
+            .filter_map(|plugin| {
+                let build = plugin.fitting(host)?;
+                Some(Offered { plugin, build })
+            })
+            .collect();
+        if plugins.is_empty()
+            && let (Some(rick), Some(oldest)) = (parsed(host.rick), self.oldest_release())
             && rick < oldest
         {
             return Offer::TooOld;
         }
-        Offer::Plugins(
-            self.plugins()
-                .iter()
-                .filter_map(|plugin| {
-                    let build = plugin.fitting(platform, rick)?;
-                    Some(Offered { plugin, build })
-                })
-                .collect(),
-        )
+        Offer::Plugins(plugins)
     }
 }

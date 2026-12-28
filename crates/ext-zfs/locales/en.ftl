@@ -1,5 +1,6 @@
 # ext-zfs — English, the fallback language.
 
+zfs-menu = ZFS
 zfs-name-empty = enter a name
 zfs-name-character = “{ $character }” is not allowed in a snapshot name
 zfs-name-too-long = the name is too long
@@ -75,3 +76,22 @@ zfs-edit-written-from-now-on = New compression, copies and record size apply to 
 zfs-edit-reading = Read the properties of { $dataset }
 zfs-edit-applying = Change the properties of { $dataset }
 zfs-property-failed = { $properties }: { $reason }
+zfs-restored-copy-at = { $error }; the restored copy is at { $path }
+zfs-not-installed = the zfs command is not installed
+zfs-no-snapshot-of-folder = no snapshot holds this folder
+zfs-not-in-snapshot = not inside a snapshot
+zfs-not-in-snapshot-list = not in a snapshot list
+zfs-no-dataset = the folder is in no ZFS dataset
+zfs-one-file = select one file
+zfs-one-snapshot = select one snapshot
+zfs-some-snapshots = select snapshots
+zfs-restore-outside = only entries inside a snapshot restore
+zfs-restore-whole = a whole snapshot is not restored over its dataset
+zfs-restore-root = nothing to restore over the root
+zfs-restore-no-trash = restoring needs the platform's trash
+zfs-exited = zfs exited with code { $code }
+zfs-stopped = zfs exited with a signal
+
+# The plugin itself, in the Extensions dialogue and the settings.
+plugin-zfs-name = ZFS
+plugin-zfs-description = Shows the snapshots of OpenZFS datasets as read-only folders, lists the versions of a file, restores from a snapshot, manages snapshots and edits a dataset's safe properties.

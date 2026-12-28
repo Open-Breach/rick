@@ -17,6 +17,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// A pause between two chords: a frame or two of a software renderer.
@@ -26,7 +27,13 @@ const BEAT: Duration = Duration::from_millis(400);
 const LIST_FOLLOWS: Duration = Duration::from_secs(2);
 
 /// The running Rick, killed when the test ends either way.
-struct Rick(Child);
+struct Rick(
+    Child,
+    #[expect(dead_code, reason = "held until Rick is gone")] MutexGuard<'static, ()>,
+);
+
+/// The display, its keyboard and its clipboard belong to one test at a time.
+static DISPLAY: Mutex<()> = Mutex::new(());
 
 impl Drop for Rick {
     fn drop(&mut self) {
@@ -136,30 +143,30 @@ fn names(dir: &Path) -> Vec<String> {
     names
 }
 
-#[test]
-fn the_real_chords_copy_cut_and_paste_in_a_real_window() {
+/// The binary to test, or `None` with a note where the test cannot run
+/// and does not have to.
+fn required() -> Option<PathBuf> {
     if let Some(why) = missing() {
         assert!(
             std::env::var_os("RICK_REQUIRE_REAL_CHORDS").is_none(),
             "RICK_REQUIRE_REAL_CHORDS is set and the test cannot run: {why}"
         );
         eprintln!("skipped: {why}");
-        return;
+        return None;
     }
-    let binary = binary().unwrap_or_else(|| panic!("rick is built"));
+    binary()
+}
 
-    // top/deep/one.txt, with Rick started in deep; the configuration and
-    // the single-instance socket are the test's own.
-    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-    let root = dir.path().join("root");
-    let top = root.join("top");
-    let deep = top.join("deep");
-    let config = dir.path().join("config");
-    let runtime = dir.path().join("run");
-    for folder in [&deep, &config, &runtime] {
+/// Starts Rick on `start`, its configuration and its single-instance socket
+/// in `own`, and waits until its window has the keyboard and shows the
+/// folder.
+fn start(binary: &Path, own: &Path, start: &Path) -> Rick {
+    let display = DISPLAY.lock().unwrap_or_else(PoisonError::into_inner);
+    let config = own.join("config");
+    let runtime = own.join("run");
+    for folder in [&config, &runtime] {
         std::fs::create_dir_all(folder).unwrap_or_else(|e| panic!("{e}"));
     }
-    std::fs::write(deep.join("one.txt"), "one").unwrap_or_else(|e| panic!("{e}"));
     // No set-up dialogue at the first start: it would take the keys. And
     // no look for plugins online: this is the binary, with the registry's
     // key compiled in, and a run that takes more than a minute would ask
@@ -171,29 +178,55 @@ fn the_real_chords_copy_cut_and_paste_in_a_real_window() {
     )
     .unwrap_or_else(|e| panic!("{e}"));
 
-    let child = Command::new(&binary)
+    let child = Command::new(binary)
         .arg("--config-dir")
         .arg(&config)
-        .arg(&deep)
+        .arg(start)
         .env("XDG_RUNTIME_DIR", &runtime)
         .stdin(Stdio::null())
         .spawn()
         .unwrap_or_else(|e| panic!("{}: {e}", binary.display()));
     let pid = child.id();
-    let mut rick = Rick(child);
+    let mut rick = Rick(child, display);
     let window = window_of(pid, &mut rick);
     // The keyboard is the window's, whether or not a window manager runs.
     xdotool(&["windowfocus", &window]);
     xdotool(&["mousemove", "--window", &window, "700", "500"]);
     // The first frames, and the listing of the folder.
     std::thread::sleep(Duration::from_secs(3));
+    rick
+}
 
-    // Copy: select all in deep, Mod+C, up to top, Mod+V. Nothing but the
-    // file is on the clipboard — no text — so the paste has no event of
-    // its own, only the release of its key.
+#[test]
+fn the_real_chords_copy_cut_and_paste_in_a_real_window() {
+    let Some(binary) = required() else {
+        return;
+    };
+
+    // top/deep/one.txt, with Rick started in deep.
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let root = dir.path().join("root");
+    let top = root.join("top");
+    let deep = top.join("deep");
+    std::fs::create_dir_all(&deep).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(deep.join("one.txt"), "one").unwrap_or_else(|e| panic!("{e}"));
+    let _rick = start(&binary, dir.path(), &deep);
+
+    // Copy: select all in deep, Mod+C, up to top, Mod+V. The paths are on
+    // the clipboard as text too, so the paste event comes besides the
+    // release of the key: still one paste.
     let copied = top.join("one.txt");
     send(&["key", "ctrl+a"]);
     send(&["key", "ctrl+c"]);
+    // Another program can paste it (issue 354).
+    if runs("xclip", "-version") {
+        let uri = format!("file://{}", deep.join("one.txt").display());
+        assert_eq!(
+            offered("x-special/gnome-copied-files"),
+            format!("copy\n{uri}")
+        );
+        assert_eq!(offered("text/uri-list"), format!("{uri}\r\n"));
+    }
     send(&["key", "alt+Up"]);
     send(&["key", "ctrl+v"]);
     assert!(
@@ -208,35 +241,13 @@ fn the_real_chords_copy_cut_and_paste_in_a_real_window() {
     std::thread::sleep(LIST_FOLLOWS);
 
     // Cut: in top, narrow the list to the file by typing, select it, Mod+X,
-    // clear the filter, up to root. This time the clipboard holds text, so
-    // the paste event comes too, and Mod is let go before the key: still
+    // clear the filter, up to root, and let Mod go before the key: still
     // one paste.
     send(&["type", "--delay", "120", "one"]);
     send(&["key", "ctrl+a"]);
     send(&["key", "ctrl+x"]);
     send(&["key", "Escape"]);
     send(&["key", "alt+Up"]);
-    if runs("xclip", "-version") {
-        let mut xclip = Command::new("xclip")
-            .args(["-selection", "clipboard"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap_or_else(|e| panic!("xclip: {e}"));
-        {
-            use std::io::Write as _;
-            let mut stdin = xclip
-                .stdin
-                .take()
-                .unwrap_or_else(|| panic!("xclip's stdin"));
-            stdin
-                .write_all(b"some text")
-                .unwrap_or_else(|e| panic!("xclip: {e}"));
-        }
-        let _ = xclip.wait();
-        std::thread::sleep(BEAT);
-    }
     send(&[
         "keydown", "ctrl", "keydown", "v", "keyup", "ctrl", "keyup", "v",
     ]);
@@ -256,4 +267,91 @@ fn the_real_chords_copy_cut_and_paste_in_a_real_window() {
     assert_eq!(names(&root), ["one.txt", "top"]);
     assert_eq!(names(&top), ["deep"]);
     assert!(deep.join("one.txt").exists());
+
+    if runs("xclip", "-version") {
+        std::thread::sleep(LIST_FOLLOWS);
+        paste_a_file_cut_elsewhere(dir.path(), &root);
+    }
+}
+
+/// A file another program cut: nothing but its list is on the clipboard,
+/// no text, so the paste has no event of its own, only the release of its
+/// key.
+fn paste_a_file_cut_elsewhere(dir: &Path, root: &Path) {
+    let foreign = dir.join("from elsewhere.txt");
+    std::fs::write(&foreign, "x").unwrap_or_else(|e| panic!("{e}"));
+    let uri = foreign.display().to_string().replace(' ', "%20");
+    offer(
+        "x-special/gnome-copied-files",
+        &format!("cut\nfile://{uri}"),
+    );
+    send(&["key", "ctrl+v"]);
+    assert!(
+        wait_for(
+            &root.join("from elsewhere.txt"),
+            true,
+            Duration::from_secs(20)
+        ),
+        "a file cut elsewhere was not pasted: root {:?}",
+        names(root)
+    );
+    assert!(wait_for(&foreign, false, Duration::from_secs(10)));
+}
+
+/// What the clipboard gives another program that asks for `kind`.
+fn offered(kind: &str) -> String {
+    let out = Command::new("xclip")
+        .args(["-o", "-selection", "clipboard", "-t", kind])
+        .output()
+        .unwrap_or_else(|e| panic!("xclip: {e}"));
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// Puts `contents` on the clipboard as `kind`, from another program.
+fn offer(kind: &str, contents: &str) {
+    use std::io::Write as _;
+    let mut xclip = Command::new("xclip")
+        .args(["-selection", "clipboard", "-t", kind])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap_or_else(|e| panic!("xclip: {e}"));
+    {
+        let mut stdin = xclip
+            .stdin
+            .take()
+            .unwrap_or_else(|| panic!("xclip's stdin"));
+        stdin
+            .write_all(contents.as_bytes())
+            .unwrap_or_else(|e| panic!("xclip: {e}"));
+    }
+    // It answers from the background until something else is copied.
+    let _ = xclip.wait();
+    std::thread::sleep(BEAT);
+}
+
+/// The Menu key opens the context menu, a key egui knows nothing of. With
+/// nothing selected its first entry is *New folder*, which Enter runs.
+#[test]
+fn the_menu_key_opens_the_context_menu_in_a_real_window() {
+    let Some(binary) = required() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let root = dir.path().join("root");
+    std::fs::create_dir_all(&root).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(root.join("one.txt"), "one").unwrap_or_else(|e| panic!("{e}"));
+    let _rick = start(&binary, dir.path(), &root);
+
+    send(&["key", "Menu"]);
+    send(&["key", "Return"]);
+    send(&["key", "ctrl+a"]);
+    send(&["type", "--delay", "120", "made"]);
+    send(&["key", "Return"]);
+    assert!(
+        wait_for(&root.join("made"), true, Duration::from_secs(20)),
+        "the Menu key opened no menu: {:?}",
+        names(&root)
+    );
 }

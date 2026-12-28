@@ -10,13 +10,14 @@
 //! column-resize cursor under the pointer, a drag resizes the column
 //! before it, a double-click fits that column to the cells in view, no
 //! column gets narrower than 48 px and the last one takes the rest. Rows
-//! are laid out only where they are in view; a table wider than the pane
-//! scrolls sideways, its header with it.
+//! are laid out only where they are in view, and so are the cells of a
+//! column of plain text; a table wider than the pane scrolls sideways, its
+//! header with it.
 //!
 //! The caller owns the widths — every column's but the last — and is told
 //! when a resize ends, so it can remember them.
 
-use egui::{Align, FontId, Rect, Sense, pos2, vec2};
+use egui::{Align, Rect, Sense, pos2, vec2};
 
 use crate::theme::{self, TEXT_SECONDARY};
 use crate::widgets;
@@ -37,6 +38,9 @@ pub struct Column {
     pub title: String,
     /// Cells are laid out from the right edge: numbers.
     pub right: bool,
+    /// Cells are plain text: one scrolled out at a side is not laid out. A
+    /// cell with a button always is, for the keyboard to reach it.
+    pub plain: bool,
 }
 
 impl Column {
@@ -46,6 +50,7 @@ impl Column {
         Self {
             title: title.into(),
             right: false,
+            plain: false,
         }
     }
 
@@ -55,7 +60,15 @@ impl Column {
         Self {
             title: title.into(),
             right: true,
+            plain: false,
         }
+    }
+
+    /// The same column with cells of plain text.
+    #[must_use]
+    pub fn plain(mut self) -> Self {
+        self.plain = true;
+        self
     }
 }
 
@@ -185,6 +198,13 @@ fn body(
                         pos2(left + PAD, top),
                         vec2((width - 2.0 * PAD).max(0.0), row_h),
                     );
+                    left += width;
+                    // A sheet has columns by the hundred.
+                    if columns[col].plain
+                        && !ui.clip_rect().x_range().intersects(cell_rect.x_range())
+                    {
+                        continue;
+                    }
                     let layout = if columns[col].right {
                         egui::Layout::right_to_left(Align::Center)
                     } else {
@@ -198,7 +218,6 @@ fn body(
                     );
                     cell_ui.set_clip_rect(cell_rect.intersect(ui.clip_rect()));
                     cell(&mut cell_ui, row, col);
-                    left += width;
                 }
             }
         });
@@ -224,7 +243,7 @@ fn header(
 ) -> bool {
     let scheme = theme::scheme(ui);
     let band = drawn.header;
-    let font = FontId::proportional(TEXT_SECONDARY);
+    let font = crate::fonts::medium(TEXT_SECONDARY);
     ui.painter().rect_filled(band, 0.0, scheme.bg_panel);
     ui.painter().hline(
         band.x_range(),
@@ -252,7 +271,7 @@ fn header(
         let x = left.round() + 0.5;
         drawn.dividers.push(x);
         let hit = Rect::from_center_size(pos2(x, band.center().y), vec2(HIT, band.height()));
-        let response = head.interact(hit, id.with(("divider", col)), Sense::click_and_drag());
+        let response = head.interact(hit, id.with(("divider", col)), Sense::CLICK | Sense::DRAG);
         let active = response.hovered() || response.dragged();
         if active {
             head.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
@@ -282,4 +301,48 @@ fn header(
         changed |= response.drag_stopped();
     }
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The columns whose cells are laid out in a table twenty times as wide
+    /// as the pane.
+    fn laid_out(columns: &[Column]) -> Vec<usize> {
+        let mut found = Vec::new();
+        let ctx = egui::Context::default();
+        // The first frame installs the fonts.
+        for _ in 0..2 {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                if !crate::fonts::installed(ui.ctx()) {
+                    return;
+                }
+                ui.set_max_size(vec2(200.0, 100.0));
+                ui.set_clip_rect(ui.max_rect());
+                let mut widths = vec![100.0; columns.len() - 1];
+                found.clear();
+                show(
+                    ui,
+                    egui::Id::new("test"),
+                    columns,
+                    &mut widths,
+                    1,
+                    &mut |_, _, col| found.push(col),
+                    &|_, _, _| 0.0,
+                );
+            })
+            .drop_without_applying_deltas();
+        }
+        found
+    }
+
+    #[test]
+    fn only_plain_cells_out_of_sight_are_left_out() {
+        let mut columns: Vec<_> = (0..40).map(|_| Column::new("title").plain()).collect();
+        columns[30].plain = false;
+        let found = laid_out(&columns);
+        assert!(found.len() < 6, "{found:?}");
+        assert!(found.starts_with(&[0, 1]) && found.ends_with(&[30]));
+    }
 }

@@ -5,11 +5,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ext::{
-    Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Shortcut, UiHost, t,
+    Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Shortcut, Text, UiHost,
+    t,
 };
 use runtime::JobRunner;
 use types::{EntryKind, Error};
 
+use crate::place::unsupported;
 use crate::{State, local_path, location_of};
 
 /// Set as desktop background: for exactly one selected image file on the
@@ -40,8 +42,8 @@ impl Action for SetDesktopBackground {
     fn id(&self) -> ActionId {
         ActionId("core.set_desktop_background")
     }
-    fn label(&self) -> String {
-        t!("action-set-desktop-background")
+    fn label(&self) -> Text {
+        Text("action-set-desktop-background")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core
@@ -66,7 +68,7 @@ impl Action for SetDesktopBackground {
     ) -> Result<ActionOutcome, Error> {
         let image = self
             .image(&ctx)
-            .ok_or(Error::Unsupported("not an image the desktop takes"))?;
+            .ok_or_else(|| unsupported(t!("ops-not-a-background")))?;
         self.0.platform.set_desktop_background(&image)?;
         Ok(ActionOutcome::Done)
     }

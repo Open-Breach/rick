@@ -151,7 +151,7 @@ impl UiHost for Scripted {
 }
 
 fn loc(path: &Path) -> Location {
-    Location::new(vfs_local::PROVIDER_ID, platform::paths::from_path(path))
+    Location::new(vfs_local::PROVIDER_ID, sys::paths::from_path(path))
 }
 
 fn entries(paths: &[&Path]) -> Vec<Entry> {
@@ -193,9 +193,9 @@ fn harness() -> Harness {
     harness_on(Registry::new())
 }
 
-/// A harness whose extension is lent `platform`, for its clipboard.
+/// A harness whose extension is lent `platform`'s services, for its clipboard.
 fn harness_with(platform: Arc<platform::Fake>) -> Harness {
-    harness_on(Registry::with_platform(platform))
+    harness_on(Registry::with_host(platform::lend(platform)))
 }
 
 fn harness_on(mut registry: Registry) -> Harness {
@@ -223,12 +223,47 @@ impl Harness {
 
     fn run(&self, id: &'static str, ctx: ActionCtx) -> ActionOutcome {
         let action = self.action(id);
+        self.look_up(&ctx);
         assert_eq!(action.availability(&ctx), Availability::Enabled, "{id}");
         let outcome = action
             .run(ctx, &self.jobs, &self.ui)
             .unwrap_or_else(|e| panic!("{id}: {e}"));
+        let outcome = self.arrived(id, outcome);
         self.settle();
         outcome
+    }
+
+    /// Waits for what an action brings later and shows it, as the
+    /// application does.
+    fn arrived(&self, id: &str, outcome: ActionOutcome) -> ActionOutcome {
+        match outcome {
+            ActionOutcome::Text(later) => {
+                let text = runtime::block_on(later.wait());
+                let (title, text) = text
+                    .unwrap_or_else(|e| panic!("{id}: {e}"))
+                    .unwrap_or_else(|| panic!("{id}: no text came"));
+                self.ui.show(&title, &text);
+                ActionOutcome::Done
+            }
+            ActionOutcome::Later(later) => {
+                let (form, then) =
+                    runtime::block_on(later.wait()).unwrap_or_else(|| panic!("{id}: no form came"));
+                then.run(self.ui.form(form)).unwrap_or_else(|error| {
+                    let text = format!("{}: {error}", then.label());
+                    self.ui.notify(Level::Error, &text);
+                    ActionOutcome::Done
+                })
+            }
+            other => other,
+        }
+    }
+
+    /// Has the work tree of the context's folder looked up, which happens in
+    /// the background once it is asked about.
+    fn look_up(&self, ctx: &ActionCtx) {
+        if let Some(dir) = local_path(&ctx.location) {
+            work_tree(self.ext.repos(), &dir);
+        }
     }
 
     /// Waits for every job and fails on the first one that failed.
@@ -275,7 +310,7 @@ impl Harness {
     fn shared(&self) -> actions::Shared {
         actions::Shared {
             repos: Arc::clone(self.ext.repos()),
-            platform: None,
+            host: None,
         }
     }
 }
@@ -320,6 +355,7 @@ fn the_snapshot_reads_branch_upstream_commit_and_statuses() {
     fs::write(work.join("sub/inner.txt"), "changed\n").unwrap_or_else(|e| panic!("{e}"));
     fs::remove_file(work.join("sub/inner.txt")).unwrap_or_else(|e| panic!("{e}"));
 
+    ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
     let snapshot = Snapshot::read(&work).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(snapshot.branch.as_deref(), Some("main"));
     assert!(!snapshot.detached);
@@ -353,12 +389,21 @@ fn the_snapshot_reads_branch_upstream_commit_and_statuses() {
     assert_eq!(snapshot.upstream_text(), "1 ahead");
 }
 
+/// The work tree holding `dir`, once the look for it is done.
+fn work_tree(repos: &Repos, dir: &Path) -> Option<PathBuf> {
+    let _ = repos.work_tree(dir);
+    wait_for("the work tree was not looked up", || {
+        repos.settled(dir).is_some()
+    });
+    repos.work_tree(dir)
+}
+
 #[test]
 fn work_trees_are_found_and_cached_until_invalidated() {
     let (dir, work) = repo();
     let repos = Repos::default();
-    assert_eq!(repos.work_tree(&work.join("sub")), Some(work.clone()));
-    assert_eq!(repos.work_tree(dir.path()), None);
+    assert_eq!(work_tree(&repos, &work.join("sub")), Some(work.clone()));
+    assert_eq!(work_tree(&repos, dir.path()), None);
     assert!(repos.snapshot(&work).is_none());
     repos.refresh(&work).unwrap_or_else(|e| panic!("{e}"));
     assert!(repos.snapshot(&work).is_some());
@@ -386,6 +431,9 @@ fn the_decorator_answers_pending_first_then_publishes_and_then_from_cache() {
         .first()
         .cloned()
         .unwrap_or_else(|| panic!("decorator"));
+    for dir in [&work, &work.join("sub"), dir.path()] {
+        work_tree(h.ext.repos(), dir);
+    }
     assert!(decorator.applies_to(&loc(&work)));
     assert!(!decorator.applies_to(&loc(dir.path())));
     assert_eq!(decorator.columns().len(), 1);
@@ -467,6 +515,8 @@ fn the_decorator_answers_pending_first_then_publishes_and_then_from_cache() {
 fn actions_are_hidden_outside_a_work_tree() {
     let (dir, work) = repo();
     let h = harness();
+    h.look_up(&ctx(dir.path(), &[]));
+    h.look_up(&ctx(&work, &[]));
     for action in h.registry.actions() {
         assert_eq!(action.group(), actions::GROUP);
         // Git clone… is the one action that needs no work tree.
@@ -573,6 +623,7 @@ fn log_and_blame_show_text() {
     let h = harness();
     let tracked = work.join("tracked.txt");
     let blame = h.action("git.blame");
+    h.look_up(&ctx(&work, &[]));
     assert!(matches!(
         blame.availability(&ctx(&work, &[])),
         Availability::Disabled(_)
@@ -842,7 +893,7 @@ fn the_url_field_carries_the_rule_and_opens_with_a_local_repositorys_path() {
         assert_eq!(form.defaults().text("url"), written, "{clipboard:?}");
         assert!(url_field(&form).clipboard.is_some(), "{clipboard:?}");
     }
-    // Without platform services there is no clipboard to read; the rule
+    // Without the host's services there is no clipboard to read; the rule
     // is the field's all the same.
     let bare = harness();
     let form = clone_form(&bare, ctx(dir.path(), &[]));
@@ -877,7 +928,7 @@ fn the_dialogue_names_the_target_and_the_folder_the_clone_creates() {
             .iter()
             .find(|f| f.key == "options")
             .unwrap_or_else(|| panic!("no options"));
-        assert_eq!(options.label, "Options");
+        assert_eq!(options.label.get(), "Options");
         assert_eq!(
             options.kind,
             ext::FieldKind::Disclosure {
@@ -930,7 +981,7 @@ fn the_dialogue_names_the_target_and_the_folder_the_clone_creates() {
         assert!(creates(&values).iter().all(|row| row.problem.is_none()));
         let url = &form.fields[0];
         assert_eq!((url.key, url.mono), ("url", true));
-        assert!(url.required.is_some());
+        assert!(url.required && url.warning.is_some());
     }
 }
 
@@ -956,7 +1007,7 @@ fn what_the_dialogue_would_not_confirm_starts_no_clone() {
         assert_eq!(h.finish().len(), 0, "{url:?}: no job");
         let notices = h.ui.notices.lock().unwrap_or_else(PoisonError::into_inner);
         assert_eq!(notices.len(), usize::from(warned), "{url:?}");
-        assert!(notices.iter().all(|(level, _)| *level == Level::Warning));
+        assert!(notices.iter().all(|(level, _)| *level == Level::Error));
     }
     assert_eq!(
         fs::read_dir(dir.path()).map(Iterator::count).ok(),
@@ -1147,6 +1198,7 @@ fn an_existing_folder_fails_the_job_as_git_fails_and_is_not_touched() {
     let outcome = action
         .run(ctx(dir.path(), &[]), &h.jobs, &h.ui)
         .unwrap_or_else(|e| panic!("{e}"));
+    let outcome = h.arrived("git.clone", outcome);
     // The failure is the job's, not the action's.
     assert!(matches!(outcome, ActionOutcome::Started(_)));
     let events = h.finish();
@@ -1176,6 +1228,7 @@ fn cancelling_the_job_stops_git_and_removes_the_folder_it_had_created() {
     let outcome = action
         .run(ctx(dir.path(), &[]), &h.jobs, &h.ui)
         .unwrap_or_else(|e| panic!("{e}"));
+    let outcome = h.arrived("git.clone", outcome);
     let ActionOutcome::Started(id) = outcome else {
         panic!("no job: {outcome:?}");
     };
@@ -1219,6 +1272,7 @@ fn a_cancelled_clone_never_removes_a_folder_that_was_there_before() {
     let outcome = action
         .run(ctx(dir.path(), &[]), &h.jobs, &h.ui)
         .unwrap_or_else(|e| panic!("{e}"));
+    let outcome = h.arrived("git.clone", outcome);
     let ActionOutcome::Started(id) = outcome else {
         panic!("no job: {outcome:?}");
     };
@@ -1264,4 +1318,70 @@ fn only_a_folder_git_has_started_on_is_removed() {
     fs::write(partial.join("half.txt"), "half").unwrap_or_else(|e| panic!("{e}"));
     clone::remove_partial(&partial);
     assert!(!partial.exists());
+}
+
+/// A desktop whose clipboard belongs to a program that takes its time.
+struct SlowClipboard;
+
+impl ext::Host for SlowClipboard {
+    fn clipboard_text(&self) -> Result<Option<String>, types::Error> {
+        std::thread::sleep(Duration::from_millis(600));
+        Ok(None)
+    }
+}
+
+#[test]
+fn the_clone_dialogue_does_not_wait_for_the_clipboard() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let h = harness_on(Registry::with_host(Arc::new(SlowClipboard)));
+    let started = Instant::now();
+    let outcome = h
+        .action("git.clone")
+        .run(ctx(dir.path(), &[]), &h.jobs, &h.ui)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        started.elapsed() < Duration::from_millis(300),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(matches!(outcome, ActionOutcome::Later(_)), "{outcome:?}");
+    *h.ui.dismiss.lock().unwrap_or_else(PoisonError::into_inner) = true;
+    h.arrived("git.clone", outcome);
+    assert_eq!(h.ui.last_form().defaults().text("url"), "");
+}
+
+/// A folder is decorated before it is known which work tree holds it: the
+/// job finds that out, and the batches of two folders of one tree are
+/// served.
+#[test]
+fn a_folder_not_looked_up_yet_is_decorated_once_it_is() {
+    let (dir, work) = repo();
+    fs::write(work.join("tracked.txt"), "two\n").unwrap_or_else(|e| panic!("{e}"));
+    let h = harness();
+    let decorator = GitDecorator::new(Arc::clone(h.ext.repos()));
+    let texts = |folder: &Path, entry: &Path| {
+        let published: Arc<Mutex<Vec<(types::EntryId, ext::Decoration)>>> = Arc::default();
+        let sink = Arc::clone(&published);
+        let ctx = DecorateCtx::new(
+            loc(folder),
+            CancelToken::new(),
+            h.jobs.clone(),
+            move |items| {
+                let mut sink = sink.lock().unwrap_or_else(PoisonError::into_inner);
+                sink.extend(items);
+            },
+        );
+        let first = decorator.decorate(&entries(&[entry]), &ctx);
+        assert_eq!(first[0].1.cells[0].1, CellValue::Pending);
+        published
+    };
+    let at_the_top = texts(&work, &work.join("tracked.txt"));
+    let below = texts(&work.join("sub"), &work.join("sub/inner.txt"));
+    let outside = texts(dir.path(), &work);
+    h.settle();
+    for (published, text) in [(at_the_top, "Modified"), (below, ""), (outside, "")] {
+        let published = published.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(published.len(), 1);
+        assert_eq!(published[0].1.cells[0].1, CellValue::Text(text.into()));
+    }
 }

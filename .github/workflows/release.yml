@@ -9,8 +9,7 @@ name: release
 # one build per architecture is also the archive,
 # rick-<version>-linux-<arch>.tar.gz, with the plugin packages that fit it.
 # What follows describes an archive, with
-# the bundle `cargo xtask bundle --release` lays out — the binary, the kernel
-# dylibs and libstd it shares with the plugins, the pdfium library beside it
+# the bundle `cargo xtask bundle --release` lays out — the binary and its helpers, the pdfium library beside it
 # (SPEC.md: pdfium ships beside the binary), the Visual C++ runtime on
 # Windows (every module imports it, and a machine without the Visual C++
 # Redistributable has none), `plugins/` with the default set of plugins
@@ -31,7 +30,7 @@ name: release
 # Resources/Rick.icns) and the archive is the folder with Rick.app and the
 # texts, zipped with ditto. The separate plugins are not in the archives:
 # `cargo xtask package --release` makes one `<id>-<version>-<platform>.rkp`
-# of each from the bundle and `plugins-<platform>.json`, the manifest the
+# of each the plugin registry does not have in its version yet from the bundle and `plugins-<platform>.json`, the manifest the
 # plugin registry's publisher reads, and their folders leave the tree
 # before it is archived. On macOS and Windows the media plugin is one of
 # them, with the GStreamer runtime in its folder, so those archives hold no
@@ -91,7 +90,8 @@ env:
   CARGO_TERM_COLOR: always
   TAG: ${{ inputs.tag || github.ref_name }}
   # The GStreamer release whose official macOS and Windows packages the
-  # archives bundle; Linux builds against the system packages.
+  # archives bundle; Linux builds against the system packages. Another one
+  # needs a new version of ext-preview-media, whose packages carry it.
   GSTREAMER_VERSION: "1.28.8"
 jobs:
   licenses:
@@ -121,6 +121,15 @@ jobs:
           fi
           echo "TREBUCHET_DISPATCH_TOKEN is set"
       - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      # A plugin that changed since the release before has a new version, or
+      # this one would not publish it.
+      - run: .github/scripts/plugin-versions.sh
+      # What the plugin registry has: the plugins it has in their version
+      # already get no package (specs/plugin-boundary.md §8). Once, so that
+      # every platform goes by the same list; without it nothing is built.
+      - name: the registry's index
+        run: curl -fsSL --retry 5 -o registry-index.json https://get.openbreach.dev/registry/index.json
       # The version the Linux packages are made with: the tag's, whose
       # release part must be the workspace's, as the build job checks for
       # its own platforms.
@@ -164,6 +173,7 @@ jobs:
           path: |
             THIRD-PARTY-LICENSES.md
             third-party.json
+            registry-index.json
           if-no-files-found: error
 
   # Linux: the deb and rpm packages of every target and the archive of each
@@ -214,7 +224,7 @@ jobs:
       desktop-file: packaging/linux/rick.desktop
       icon: assets/icons/linux/hicolor
       # The separate plugins as packages of their own, `rick-plugin-<id>`
-      # (specs/plugin-distribution.md §2, decision 5, and §4): the nine of
+      # (specs/plugin-distribution.md §2, decision 5, and §4): the fifteen of
       # Linux, each from the folder linux-package.sh takes out of the
       # bundle, installed beside the binary's other plugins and pinned to
       # the `rick` package of exactly this version. `rick-plugins` is all
@@ -239,24 +249,36 @@ jobs:
           { "id": "preview-office", "summary": "Office documents in the preview of the Rick file manager",
             "files": "target/release/plugin-packages/preview-office" },
           { "id": "preview-3d", "summary": "3D models in the preview of the Rick file manager",
-            "files": "target/release/plugin-packages/preview-3d" }
+            "files": "target/release/plugin-packages/preview-3d" },
+          { "id": "preview-psd", "summary": "Photoshop files in the preview of the Rick file manager",
+            "files": "target/release/plugin-packages/preview-psd" },
+          { "id": "preview-data", "summary": "SQLite databases and Parquet files in the preview of the Rick file manager",
+            "files": "target/release/plugin-packages/preview-data" },
+          { "id": "preview-raw", "summary": "Camera RAW photos in the preview of the Rick file manager",
+            "files": "target/release/plugin-packages/preview-raw" },
+          { "id": "preview-heic", "summary": "HEIC photos in the preview of the Rick file manager",
+            "files": "target/release/plugin-packages/preview-heic" },
+          { "id": "preview-mail", "summary": "E-mail messages in the preview of the Rick file manager",
+            "files": "target/release/plugin-packages/preview-mail" },
+          { "id": "preview-notebook", "summary": "Jupyter notebooks in the preview of the Rick file manager",
+            "files": "target/release/plugin-packages/preview-notebook" }
         ]
       build-deps: |
         {
           "debian": [
             "libgstreamer1.0-dev", "libgstreamer-plugins-base1.0-dev",
             "gstreamer1.0-tools", "gstreamer1.0-plugins-base", "gstreamer1.0-plugins-good",
-            "gstreamer1.0-plugins-ugly"
+            "gstreamer1.0-plugins-ugly", "nasm"
           ],
           "ubuntu": [
             "libgstreamer1.0-dev", "libgstreamer-plugins-base1.0-dev",
             "gstreamer1.0-tools", "gstreamer1.0-plugins-base", "gstreamer1.0-plugins-good",
-            "gstreamer1.0-plugins-ugly"
+            "gstreamer1.0-plugins-ugly", "nasm"
           ],
           "fedora": [
             "gstreamer1-devel", "gstreamer1-plugins-base-devel",
             "gstreamer1", "gstreamer1-plugins-base", "gstreamer1-plugins-good",
-            "gstreamer1-plugin-openh264", "gstreamer1-plugins-bad-free"
+            "gstreamer1-plugin-openh264", "gstreamer1-plugins-bad-free", "nasm"
           ]
         }
       runtime-deps: |
@@ -267,7 +289,7 @@ jobs:
             "gstreamer1.0-plugins-base", "gstreamer1.0-plugins-good", "gstreamer1.0-libav",
             "libxkbcommon0", "libxkbcommon-x11-0", "libwayland-client0", "libwayland-egl1",
             "libxcb1", "libx11-6", "libx11-xcb1", "libxcursor1", "libxi6",
-            "libvulkan1", "libegl1"
+            "libvulkan1", "libegl1", "libdbus-1-3"
           ],
           "ubuntu": [
             "libc6", "libgcc-s1", "libstdc++6", "libglib2.0-0",
@@ -275,7 +297,7 @@ jobs:
             "gstreamer1.0-plugins-base", "gstreamer1.0-plugins-good", "gstreamer1.0-libav",
             "libxkbcommon0", "libxkbcommon-x11-0", "libwayland-client0", "libwayland-egl1",
             "libxcb1", "libx11-6", "libx11-xcb1", "libxcursor1", "libxi6",
-            "libvulkan1", "libegl1"
+            "libvulkan1", "libegl1", "libdbus-1-3"
           ],
           "fedora": [
             "glibc", "libgcc", "libstdc++", "glib2",
@@ -283,7 +305,7 @@ jobs:
             "gstreamer1-plugin-openh264", "gstreamer1-plugins-bad-free",
             "libxkbcommon", "libxkbcommon-x11", "libwayland-client", "libwayland-egl",
             "libxcb", "libX11", "libX11-xcb", "libXcursor", "libXi",
-            "vulkan-loader", "libglvnd-egl"
+            "vulkan-loader", "libglvnd-egl", "dbus-libs"
           ]
         }
 
@@ -313,6 +335,15 @@ jobs:
         with: { fetch-depth: 0 }
       - uses: dtolnay/rust-toolchain@1.99.1
       - uses: Swatinem/rust-cache@v2
+      # `rav1d`, which decodes AVIF pictures, builds its x86-64 assembly
+      # with nasm (issue 399). macOS is arm64 and needs none; on Linux it is
+      # among the build-deps above.
+      - name: nasm (windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install -y --no-progress nasm
+          "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Append
       # GStreamer for the media previewer (issue 18). Linux: the system
       # packages, development files for the build, the codec plug-ins and
       # the tools for the sample the smoke test plays; the archive relies
@@ -469,7 +500,7 @@ jobs:
           else
             echo "RICK_SEVENZIP_DIR=$dest" >> "$GITHUB_ENV"
           fi
-      # The Visual C++ runtime: rick.exe, the kernel libraries, every plugin
+      # The Visual C++ runtime: rick.exe, every plugin
       # and the GStreamer runtime import vcruntime140.dll, some of them
       # vcruntime140_1.dll and msvcp140.dll too, and the 0.3.0 archive, which
       # carried none, did not start on a machine without the Visual C++
@@ -496,7 +527,7 @@ jobs:
           }
           Get-ChildItem -Path $crt.FullName | Select-Object Name, Length
           "RICK_VCRUNTIME_DIR=$($crt.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
-      # The bundle: binary, kernel dylibs, libstd, pdfium (from the PDF
+      # The bundle: the binary, its helpers, pdfium (from the PDF
       # previewer's setting), the Visual C++ runtime (from RICK_VCRUNTIME_DIR on
       # Windows), plugins/ with the GStreamer runtime in the media plugin's
       # folder (from RICK_GSTREAMER_DIR on macOS and Windows) and the 7-Zip
@@ -550,13 +581,13 @@ jobs:
             video/x-raw,width=320,height=240,framerate=30/1 ! videoconvert ! \
             avenc_mpeg4 ! mp4mux ! filesink location=check/sample.mp4
           ls -l check/sample.mp4
+      - uses: actions/download-artifact@v4
+        with: { name: third-party-licenses }
       # The packages of the separate plugins and the manifest that lists
       # them (specs/plugin-distribution.md §4), from the bundle as it now
       # is: on macOS after the libraries were thinned, since the media
       # plugin's package holds them.
-      - run: cargo xtask package --release
-      - uses: actions/download-artifact@v4
-        with: { name: third-party-licenses }
+      - run: cargo xtask package --release --published registry-index.json
       - name: package
         shell: bash
         run: |
@@ -565,9 +596,9 @@ jobs:
           if [ "${{ runner.os }}" = "Windows" ]; then exe=".exe"; fi
           mkdir -p "dist/$NAME"
           # macOS: Rick.app (specs/app-icons.md). Contents/MacOS holds the
-          # whole bundle — the binary, the kernel dylibs and libstd, pdfium,
-          # the GStreamer runtime and plugins/, as the binary's run path and
-          # the plugin lookup expect them beside it; Info.plist comes from
+          # whole bundle — the binary, its helpers, pdfium,
+          # the GStreamer runtime and plugins/, where Rick looks for them,
+          # beside the binary; Info.plist comes from
           # the template with the release's version (the tag's release
           # part as the short version, the whole tag as the build version);
           # the icon set is the committed .icns. The texts sit beside the
@@ -587,21 +618,23 @@ jobs:
             cp -R target/release/bundle/. "dist/$NAME/"
             bin="dist/$NAME"
           fi
-          # The archive carries the default set: the separate plugins, the
-          # ones this platform's manifest lists a package for, leave the
-          # tree (specs/plugin-distribution.md §4). The ZFS plugin's helper
+          # The archive carries the default set: the separate plugins,
+          # packaged this time or not, leave the tree
+          # (specs/plugin-distribution.md §4). The ZFS plugin's helper
           # rick-zfs stays beside the binary on Linux, where the plugin
           # looks for it once its package is installed.
           packages=target/release/packages
           manifest="$packages/plugins-${{ matrix.platform }}.json"
-          separate="$(python3 -c 'import json,sys; print(" ".join(p["id"] for p in json.load(open(sys.argv[1], encoding="utf-8"))["plugins"]))' "$manifest")"
-          echo "separate plugins: $separate"
+          separate="$(cat "$packages/separate.txt")"
+          echo "separate plugins:" $separate
           for id in $separate; do
             test -d "$bin/plugins/$id" || { echo "no plugins/$id in the bundle to take out"; exit 1; }
             rm -r "$bin/plugins/$id"
           done
           ls "$bin/plugins"
-          cp "$packages"/*.rkp "$manifest" dist/
+          # None where no plugin changed.
+          find "$packages" -name '*.rkp' -exec cp {} dist/ \;
+          cp "$manifest" dist/
           cp LICENSE README.md CHANGELOG.md THIRD-PARTY-LICENSES.md "dist/$NAME/"
           # The component list the About dialog reads at start: beside the
           # binary, on macOS in the bundle's Resources
@@ -645,6 +678,7 @@ jobs:
           # manifest; the release job gathers them into SHA256SUMS.txt.
           for file in "$archive" ./*.rkp ./plugins-*.json; do
             file="${file#./}"
+            [ -e "$file" ] || continue
             if command -v sha256sum > /dev/null; then
               sha256sum "$file" > "$file.sha256"
             else
@@ -712,6 +746,8 @@ jobs:
         with: { name: "archive-${{ matrix.platform }}", path: dist }
       - uses: actions/download-artifact@v4
         with: { name: "pdfium-check-${{ matrix.platform }}", path: check }
+      - uses: actions/download-artifact@v4
+        with: { name: third-party-licenses, path: licenses }
       - name: smoke test
         shell: bash
         run: |
@@ -726,10 +762,12 @@ jobs:
             if command -v sha256sum > /dev/null; then sha256sum -c "$sums"; else shasum -a 256 -c "$sums"; fi
           done
           # The manifest of this platform's packages (Open-Breach/trebuchet,
-          # docs/spec.md 7.4): nine of them, each a file that is here with
-          # the size and the SHA-256 the manifest gives, built for this
-          # release of Rick.
+          # docs/spec.md 7.4): the separate plugins that changed, each a
+          # file that is here with the size and the SHA-256 the manifest
+          # gives. Those that did not come from the registry.
           python3 "$GITHUB_WORKSPACE/.github/scripts/check-packages.py" "plugins-${{ matrix.platform }}.json" "${{ matrix.platform }}"
+          "$GITHUB_WORKSPACE/.github/scripts/published-plugins.sh" "$GITHUB_WORKSPACE/licenses/registry-index.json" \
+            "plugins-${{ matrix.platform }}.json" "${{ matrix.platform }}" published
           mkdir empty && cd empty
           case "${{ runner.os }}" in
             Windows) 7z x "../$name.zip" > /dev/null ;;
@@ -800,9 +838,11 @@ jobs:
             test -f share/icons/hicolor/scalable/apps/rick.svg || { echo "no scalable icon"; exit 1; }
             find share -type f | sort
           fi
-          # The kernel dylibs and libstd the binary shares with the plugins.
-          ls -1 | grep -Eq '^(lib)?std-' || { echo "no libstd beside the binary"; exit 1; }
-          ls -1 | grep -Eq '^(lib)?ext\.' || { echo "no ext library beside the binary"; exit 1; }
+          # What Rick is made of is in the binary, and a plugin has its own:
+          # no library of either beside it.
+          if ls -1 | grep -E '^(lib)?(std-|ext\.|runtime\.|types\.)'; then
+            echo "Rick's own libraries beside the binary"; exit 1
+          fi
           # The version text, the About dialog's details
           # (specs/about-dialog.md): the first line the name and the
           # workspace version (the tag without any pre-release suffix, a
@@ -826,15 +866,14 @@ jobs:
           "$GITHUB_WORKSPACE/.github/scripts/check-plugins.sh" . --sevenzip --archive
           # pdfium from beside the binary: the previewer's test binary, copied
           # next to rick, with no setting (a fresh runner) and no system
-          # pdfium. The example has no run path of its own, so the library
-          # path names the directory for the kernel dylibs and libstd.
+          # pdfium.
           if [ "${{ runner.os }}" = "macOS" ]; then
             cp "../../../../../../check/pdfium_check$exe" .
           else
             cp "../../../check/pdfium_check$exe" .
           fi
           chmod +x "pdfium_check$exe"
-          LD_LIBRARY_PATH=. DYLD_LIBRARY_PATH=. "./pdfium_check$exe" | tee check.txt
+          "./pdfium_check$exe" | tee check.txt
           grep -q "^pdfium ok" check.txt
           # Windows: the icon and version resource of rick.exe
           # (specs/app-icons.md), as Explorer's Properties dialog reads it.
@@ -848,8 +887,8 @@ jobs:
           fi
           # The packages, installed the way Install from file… does it:
           # each is unpacked into the per-user plugins folder, which is
-          # empty on this runner, its folder whole. Every separate plugin
-          # of the platform then loads, which it can only do from there.
+          # empty on this runner, its folder whole, and allowed. Every
+          # separate plugin of the platform then loads, which it can only do from there.
           case "${{ runner.os }}" in
             macOS) user_plugins="$HOME/Library/Application Support/Rick/plugins" ;;
             Windows) user_plugins="$(cygpath -u "$APPDATA")/Rick/plugins" ;;
@@ -864,11 +903,13 @@ jobs:
             fi
           fi
           mkdir -p "$user_plugins"
-          for package in "$dist"/*-"${{ matrix.platform }}".rkp; do
+          for package in "$dist"/*-"${{ matrix.platform }}".rkp "$dist"/published/*.rkp; do
+            [ -e "$package" ] || continue
             echo "installing $(basename "$package")"
             python3 -m zipfile -e "$package" "$user_plugins"
           done
           ls "$user_plugins"
+          "$GITHUB_WORKSPACE/.github/scripts/allow-plugins.sh" "$(dirname "$user_plugins")"
           "$GITHUB_WORKSPACE/.github/scripts/check-plugins.sh" . --archive --installed
           # The media preview, played for real: the host's test binary
           # loads the plugins as rick does and plays the sample video
@@ -882,11 +923,11 @@ jobs:
           from="per-user"
           if [ "${{ runner.os }}" = "Linux" ]; then from="beside the binary"; fi
           sample="$GITHUB_WORKSPACE/check/sample.mp4"
-          if ! LD_LIBRARY_PATH=. DYLD_LIBRARY_PATH=. "./preview_check$exe" "$sample" --play | tee media.txt; then
+          if ! "./preview_check$exe" "$sample" --play | tee media.txt; then
             # GStreamer's own account of what refused, for whoever reads
             # this log: its warnings and errors, which name the element.
             echo "the sample did not play; once more with GStreamer's warnings:"
-            GST_DEBUG=2 LD_LIBRARY_PATH=. DYLD_LIBRARY_PATH=. "./preview_check$exe" "$sample" --play 2>&1 \
+            GST_DEBUG=2 "./preview_check$exe" "$sample" --play 2>&1 \
               | grep -v "^plugin .*: loaded, " | tail -40 || true
             exit 1
           fi
@@ -922,8 +963,7 @@ jobs:
             test -f "rick-${TAG#v}-linux-$arch.tar.gz" || { echo "no Linux archive for $arch"; exit 1; }
             test -f "plugins-linux-$arch.json" || { echo "no plugin list for linux-$arch"; exit 1; }
             # The manifest of the Linux packages, as the smoke test checks
-            # it for the other platforms: nine of them, each a file that is
-            # here with the size and the SHA-256 the manifest gives.
+            # it for the other platforms.
             python3 ../.github/scripts/check-packages.py "plugins-linux-$arch.json" "linux-$arch"
           done
           # The build job wrote a checksum file beside each of its files;
@@ -939,9 +979,9 @@ jobs:
           python3 .github/scripts/changelog-section.py "$TAG" CHANGELOG.md > body.md
           {
             echo
-            echo "Archives: the \`rick\` binary with the shared kernel libraries, libstd and the pdfium library beside it, and \`plugins/\` with the plugins every install has: the trash and the archives, the previewers for archives, markup (Markdown, HTML, CSV), icons and the hex view, the subdirectory search and the platform's search-index connector (Windows Search, Spotlight, or Tracker and Baloo), bulk rename, compress and extract, compare, the console and the installer, and on Linux the audio and video previewer (it uses the system's GStreamer: install the gstreamer1.0 plug-in packages for playback). Also the 7-Zip library (LGPL) beside the archive plugin for the disk images, on Linux the desktop entry and the icons under \`share/\` in the XDG layout (copy \`share/\` into \`~/.local/share/\` and put \`rick\` on the PATH, or install the tarball with Rick's installer plugin), on macOS all of it inside \`Rick.app\` (drag it to Applications), LICENSE, README, CHANGELOG, THIRD-PARTY-LICENSES, the 7-Zip licence and \`third-party.json\` beside the binary (the component list the About dialog shows)."
+            echo "Archives: the \`rick\` binary with its helpers and the pdfium library beside it, and \`plugins/\` with the plugins every install has: the trash and the archives, the previewers for archives, markup (Markdown, HTML, CSV), icons, spreadsheets, fonts, EPUB books and the hex view, the subdirectory search and the platform's search-index connector (Windows Search, Spotlight, or Tracker and Baloo), bulk rename, compress and extract, compare, the console and the installer, and on Linux the audio and video previewer (it uses the system's GStreamer: install the gstreamer1.0 plug-in packages for playback). Also the 7-Zip library (LGPL) beside the archive plugin for the disk images, on Linux the desktop entry and the icons under \`share/\` in the XDG layout (copy \`share/\` into \`~/.local/share/\` and put \`rick\` on the PATH, or install the tarball with Rick's installer plugin), on macOS all of it inside \`Rick.app\` (drag it to Applications), LICENSE, README, CHANGELOG, THIRD-PARTY-LICENSES, the 7-Zip licence and \`third-party.json\` beside the binary (the component list the About dialog shows)."
             echo
-            echo "Plugins that are separate downloads: Git, SVN, ZFS (Linux), SSH, S3, Azure Blob, Google Cloud Storage, Office documents, 3D models and, on macOS and Windows, audio and video with its GStreamer runtime. Each is one \`<id>-<version>-<platform>.rkp\` below. Download the ones for your platform and install them with *Install from file…* in the Extensions dialogue; they are loaded at the next start. A package fits the Rick of this release only. \`plugins-<platform>.json\` lists a platform's packages for the plugin registry."
+            echo "Plugins that are separate downloads: Git, SVN, ZFS (Linux), SSH, S3, Azure Blob, Google Cloud Storage, Office documents, 3D models, Photoshop files, databases, camera RAW photos, HEIC photos (with the libheif of your system), e-mail messages, Jupyter notebooks and, on macOS and Windows, audio and video with its GStreamer runtime. Rick installs and updates them in its Extensions dialogue, under *Available*. Each has a version of its own and is attached below, as \`<id>-<version>-<platform>.rkp\`, when it changed; one that is not here did not, and the package of the earlier release goes on working. To install a package by hand, use *Install from file…* in the Extensions dialogue; it is loaded at the next start. \`plugins-<platform>.json\` lists a platform's packages for the plugin registry."
             echo
             echo "Linux packages: a \`.deb\` for each supported Debian and Ubuntu release and an \`.rpm\` for each supported Fedora release, for x86-64 and arm64, with the same plugins as the archives. The separate plugins are packages of their own there, \`rick-plugin-<id>\`, and \`rick-plugins\` is all of them; each fits the \`rick\` package of this release only, and the package manager keeps them together. They are also in the apt and dnf repositories on get.openbreach.dev. A package brings what a video in H.264 needs to play. On Fedora the H.264 library itself comes from Cisco's OpenH264 repository, which Fedora enables by default; with that repository switched off Rick still installs, and says the decoder is missing when it is asked to play such a video."
             echo
@@ -975,8 +1015,10 @@ jobs:
           if ! gh release view "$TAG" > /dev/null 2>&1; then
             gh release create "$TAG" --draft --title "Rick $TAG" --notes-file body.md --target "$GITHUB_SHA"
           fi
+          # No plugin package where none changed.
+          mapfile -t packages < <(find dist -maxdepth 1 -name '*.rkp')
           gh release upload "$TAG" --clobber \
-            dist/*.tar.gz dist/*.zip dist/*.deb dist/*.rpm dist/*.rkp dist/plugins-*.json dist/SHA256SUMS.txt
+            dist/*.tar.gz dist/*.zip dist/*.deb dist/*.rpm "${packages[@]}" dist/plugins-*.json dist/SHA256SUMS.txt
           gh release edit "$TAG" --title "Rick $TAG" --notes-file body.md --target "$GITHUB_SHA" \
             --prerelease="$PRERELEASE"
           gh release view "$TAG" --json name,isDraft,isPrerelease,assets \

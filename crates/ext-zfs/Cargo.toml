@@ -1,6 +1,6 @@
 [package]
 name = "ext-zfs"
-version.workspace = true
+version = "0.7.0"
 description = "Rick's ZFS extension: snapshots as a read-only location, file versions, restore, snapshot management and the dataset's properties in the info panel, through the zfs command line. Linux only."
 edition.workspace = true
 license.workspace = true
@@ -16,9 +16,18 @@ separate = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = []
+# The plugin behind the C interface (specs/plugin-boundary.md), as it is
+# shipped: `cargo xtask` builds it with this. Every plugin exports the same
+# name then, so no two of them go into one binary.
+boundary = ["dep:plugin-sdk"]
+
 [dependencies]
+plugin-sdk = { workspace = true, optional = true }
 types = { workspace = true }
 ext = { workspace = true }
+sys = { workspace = true }
 jiff = { workspace = true }
 futures = { workspace = true }
 tokio = { workspace = true, features = ["fs", "sync"] }

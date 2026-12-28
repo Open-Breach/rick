@@ -66,11 +66,13 @@ is changed. Do not change SPEC.md yourself.
 ## Code rules (summary — SPEC.md "Engineering guidelines" and "Architecture rules" are authoritative)
 
 - Rust 2024, stable toolchain pinned in rust-toolchain.toml.
-- `unsafe` only in crate `platform`, every block with a `// SAFETY:` comment.
+- `unsafe` only in crates `platform` and `sys` and, for the plugin
+  interface, in `plugin-abi`, `plugins-native` and the entry module of
+  `plugin-sdk`; every block with a `// SAFETY:` comment.
 - `thiserror` in library crates, `anyhow` only in the `rick` binary.
   Never panic on user data or filesystem state.
 - `tracing` for all logging; no `println!` outside tests.
-- No `cfg(target_os)` outside `platform`.
+- No `cfg(target_os)` outside `platform` and `sys`.
 - UI emits `Command`s, `app` handles them and publishes `Event`s. The UI
   never touches the model directly.
 - Every long operation is a `Job` with a cancel token and progress.

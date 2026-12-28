@@ -21,11 +21,11 @@
 use std::future::Future;
 use std::time::Duration;
 
-use ext::{CheckOutcome, ConnectionCheck, ConnectionTest, ConnectionTestForm, t};
+use ext::{CheckOutcome, ConnectionCheck, ConnectionTest, ConnectionTestForm, said, t};
 use types::{CancelToken, Error};
 
 use crate::client::{S3Client, S3Error};
-use crate::connection::{endpoint_and_buckets, field};
+use crate::connection::{endpoint_and_buckets, field, waiting};
 
 /// What the test checks, in order, as the dialogue lists them while it
 /// runs.
@@ -43,15 +43,6 @@ fn check(label: String, outcome: CheckOutcome, detail: String) -> ConnectionChec
         label,
         outcome,
         detail,
-    }
-}
-
-/// What an error says, without the kind of error before it.
-fn said(error: &Error) -> String {
-    match error {
-        Error::Extension { source, .. } => source.to_string(),
-        Error::Io(inner) => inner.to_string(),
-        other => other.to_string(),
     }
 }
 
@@ -163,16 +154,12 @@ pub(crate) async fn run(
         }
     };
 
-    let client = secret.and_then(|secret| {
-        S3Client::new(
-            &endpoint,
-            form.get(field::REGION),
-            form.get(field::ACCESS_KEY),
-            &secret,
-            form.get(field::PATH_STYLE) != "false",
-        )
-    });
-    let client = match client {
+    let region = form.get(field::REGION).to_owned();
+    let access_key = form.get(field::ACCESS_KEY).to_owned();
+    let path_style = form.get(field::PATH_STYLE) != "false";
+    let client =
+        waiting(move || S3Client::new(&endpoint, &region, &access_key, &secret?, path_style));
+    let client = match client.await {
         Ok(client) => client,
         Err(error) => return ended(vec![failed(reachable, said(&error))], 0),
     };

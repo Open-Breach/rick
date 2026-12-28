@@ -19,6 +19,11 @@
 //! directories, never from the caller's `PATH`, in the C locale, with
 //! its output passed through and its exit code returned.
 //!
+//! Rick ships the helper and the plugin comes by itself, so its command line
+//! is a contract between the two and only grows. It is written down in
+//! `rick-zfs.txt` in this crate ([`COMMAND_LINE`]), which the tests hold
+//! the code to.
+//!
 //! Under `pkexec`, the polkit action [`POLKIT_ACTION`] applies when the
 //! policy file `org.openbreach.rick.zfs.policy` is installed system-wide
 //! and names the helper's path; otherwise `pkexec` asks under its generic
@@ -28,6 +33,17 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::parse::check_name;
+
+/// The helper's command line as it was promised, `rick-zfs.txt`: a line is
+/// never changed and never removed.
+pub const COMMAND_LINE: &str = include_str!("../rick-zfs.txt");
+
+/// What [`COMMAND_LINE`] says of `of`, the first word of its lines.
+pub fn promised(of: &str) -> impl Iterator<Item = &'static str> {
+    COMMAND_LINE
+        .lines()
+        .filter_map(move |line| line.strip_prefix(of)?.strip_prefix(' '))
+}
 
 /// The helper's file name.
 pub const HELPER_NAME: &str = "rick-zfs";
@@ -170,19 +186,24 @@ pub fn main(args: &[String]) -> i32 {
 
 /// Runs `zfs` with `args`, its output passed through.
 fn run(zfs: &Path, args: &[String]) -> i32 {
-    match Command::new(zfs)
-        .args(args)
-        .env_clear()
-        .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
-        .env("LC_ALL", "C")
-        .status()
-    {
+    match command(zfs, args).status() {
         Ok(status) => status.code().unwrap_or(1),
         Err(error) => {
             say(&format!("{}: {error}", zfs.display()));
             EXIT_NO_ZFS
         }
     }
+}
+
+/// `zfs` with `args`, in an environment that has nothing of the caller's.
+fn command(zfs: &Path, args: &[String]) -> Command {
+    let mut command = Command::new(zfs);
+    command
+        .args(args)
+        .env_clear()
+        .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+        .env("LC_ALL", "C");
+    command
 }
 
 /// Writes one line to standard error, where `zfs` writes its messages.
@@ -194,20 +215,20 @@ fn say(text: &str) {
 /// Where the helper is: [`HELPER_ENV`] when set, else `rick-zfs` beside
 /// the running binary, or one directory up from it, where a test binary
 /// in `target/<profile>/deps` finds the one `cargo` built. `None` when
-/// there is none, and then a refused change is not offered elevated.
+/// there is none, and then a refused change is not offered elevated. The
+/// running binary is Rick, also for a plugin that is loaded from elsewhere.
 #[must_use]
 pub fn path() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os(HELPER_ENV).filter(|p| !p.is_empty()) {
         return Some(PathBuf::from(path)).filter(|p| p.is_file());
     }
-    let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    let beside = dir.join(HELPER_NAME);
-    if beside.is_file() {
-        return Some(beside);
-    }
-    dir.parent()
-        .map(|up| up.join(HELPER_NAME))
-        .filter(|p| p.is_file())
+    beside(&std::env::current_exe().ok()?)
+}
+
+/// The helper beside the binary `exe`, or one directory up from it.
+fn beside(exe: &Path) -> Option<PathBuf> {
+    let dirs = exe.ancestors().skip(1).take(2);
+    dirs.map(|dir| dir.join(HELPER_NAME)).find(|p| p.is_file())
 }
 
 #[cfg(test)]
@@ -238,6 +259,80 @@ mod tests {
                 "the prompt does not name property changes: {text}"
             );
         }
+    }
+
+    /// `rick-zfs.txt` is the promise to every plugin that is out there: what
+    /// it says is what the helper does. When this fails, the code has to
+    /// change and not the list.
+    #[test]
+    fn the_command_line_keeps_what_was_promised() {
+        let all = |of| promised(of).collect::<Vec<_>>();
+        assert_eq!(all("file"), [HELPER_NAME]);
+        assert_eq!(all("variable"), [HELPER_ENV]);
+        assert_eq!(all("action"), [POLKIT_ACTION]);
+        let exits = [
+            format!("{EXIT_REFUSED} refused"),
+            format!("{EXIT_NO_ZFS} no zfs"),
+        ];
+        assert_eq!(all("exit"), exits);
+        assert_eq!(all("property"), crate::edit::EDITABLE);
+        let taken = all("takes");
+        for line in &taken {
+            let args = args(&line.split(" | ").collect::<Vec<_>>());
+            assert_eq!(check(&args), Ok(()), "{line}");
+        }
+        // Every line says something, so none is lost to a slip.
+        let known = [
+            "file", "variable", "action", "exit", "error", "property", "takes",
+        ];
+        for line in COMMAND_LINE.lines() {
+            let word = line.split(' ').next().unwrap_or_default();
+            assert!(["", "#"].contains(&word) || known.contains(&word), "{line}");
+        }
+        // And what the plugin has to send is among it.
+        for command in ["snapshot", "rename", "destroy", "set", "inherit"] {
+            let starts = format!("{command} | ");
+            assert!(taken.iter().any(|line| line.starts_with(&starts)));
+        }
+        for property in crate::edit::EDITABLE {
+            let inherit = format!("inherit | {property} | ");
+            assert!(taken.iter().any(|line| line.starts_with(&inherit)));
+            for value in crate::edit::standard(property).unwrap_or(&["none"]) {
+                let set = format!("set | {property}={value} | ");
+                assert!(taken.iter().any(|line| line.starts_with(&set)), "{set}");
+            }
+        }
+    }
+
+    /// What `zfs` gets and what comes back is part of it: its arguments as
+    /// they are, nothing of the caller's environment, the C locale whose
+    /// messages the plugin reads, and its output and exit code.
+    #[cfg(unix)]
+    #[test]
+    fn zfs_gets_the_arguments_as_they_are_and_answers_for_itself() {
+        let script = "printf '%s\\n' \"$@\" \"$LC_ALL\" \"$HOME\"; echo oops >&2; exit 3";
+        let given = args(&["-c", script, "zfs", "destroy", "tank/my data@a b"]);
+        let output = command(Path::new("/bin/sh"), &given).output();
+        let output = output.unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(output.stdout, b"destroy\ntank/my data@a b\nC\n\n");
+        assert_eq!(output.stderr, b"oops\n");
+        assert_eq!(output.status.code(), Some(3));
+        let ends = run(Path::new("/bin/sh"), &args(&["-c", "exit 3"]));
+        assert_eq!(ends, 3);
+        assert_eq!(run(Path::new("/nowhere/zfs"), &[]), EXIT_NO_ZFS);
+    }
+
+    /// Rick is what runs, wherever the plugin's own file lies.
+    #[test]
+    fn the_helper_is_found_beside_the_running_binary() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let deps = dir.path().join("deps");
+        std::fs::create_dir(&deps).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(beside(&dir.path().join("rick")), None);
+        let helper = dir.path().join(HELPER_NAME);
+        std::fs::write(&helper, "").unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(beside(&dir.path().join("rick")), Some(helper.clone()));
+        assert_eq!(beside(&deps.join("main-0123")), Some(helper));
     }
 
     #[test]

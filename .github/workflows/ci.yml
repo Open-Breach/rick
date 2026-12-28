@@ -27,8 +27,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   # Issue 18: the media previewer's playback is built against the system
-  # GStreamer on Linux. The kernel dylibs are built once per feature set,
-  # so every cargo command carries the same features (QUESTIONS.md 81).
+  # GStreamer on Linux. Every cargo command carries the same features, so
+  # what one builds the next finds.
   RICK_WS_FEATURES: --features ext-preview-media/gstreamer,tests/gstreamer
 jobs:
   changes:
@@ -84,7 +84,9 @@ jobs:
     needs: [changes, fmt]
     if: needs.changes.outputs.code == 'true'
     runs-on: ${{ vars.RUNNER_LINUX_X64 || 'ubuntu-24.04' }}
-    timeout-minutes: 25
+    # About 13 minutes with a cache, and 25 without one, which is saved at
+    # the end: a job that is stopped there leaves the next one without it too.
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
@@ -115,9 +117,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
         with: { system: build, pdfium: "false" }
-      # Issue 16: target/debug/bundle/ with the binary, the kernel dylibs,
-      # libstd and plugins/<id>/ per plugin, from one build of the whole
-      # workspace (QUESTIONS.md 81).
+      # Issue 16: target/debug/bundle/ with the binary and its helpers, from
+      # one build of the whole workspace, and plugins/<id>/ per plugin, from
+      # a build of their own (specs/plugin-boundary.md).
       - run: cargo xtask bundle ${{ env.RICK_WS_FEATURES }}
       # Every plugin built for this platform loads through --list-plugins;
       # the connectors for the other platforms are not bundled (issue 22);

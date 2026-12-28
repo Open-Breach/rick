@@ -45,13 +45,13 @@ use model::{PaneId, TabId};
 use plugins_registry::Offer;
 use types::{Entry, Location};
 
-use crate::{App, ListKey, Plugin, PluginStatus};
+use crate::{App, ListKey, Plugin, PluginStatus, plugin_text};
 
-/// A kind of connection a plugin adds to *Add…* in the side panel, as its
-/// manifest lists it.
+/// A kind of connection a plugin adds to *Connect…* in the side panel, as
+/// its manifest lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectionKind {
-    /// The section whose *Add…* lists the kind.
+    /// The section its connections are listed in.
     pub section: ConnectionSection,
     /// The kind's title there, *Amazon S3*.
     pub title: String,
@@ -98,8 +98,7 @@ pub enum Pending {
     Enabled,
 }
 
-/// A kind of connection a suggested plugin would add to a section's
-/// *Add…*.
+/// A kind of connection a suggested plugin would add to *Connect…*.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SuggestedConnection {
     /// The kind's title, *Amazon S3*.
@@ -207,12 +206,15 @@ impl Candidate<'_> {
     fn suggestion(&self) -> Suggestion {
         Suggestion {
             id: self.id.to_owned(),
-            name: if self.name.is_empty() {
-                self.id.to_owned()
-            } else {
-                self.name.to_owned()
-            },
-            description: self.description.to_owned(),
+            name: plugin_text::name(
+                self.id,
+                if self.name.is_empty() {
+                    self.id
+                } else {
+                    self.name
+                },
+            ),
+            description: plugin_text::description(self.id, self.description),
             remedy: self.remedy,
         }
     }
@@ -281,11 +283,7 @@ impl App {
                 triggers: Triggers::Manifest(row),
             });
         let run = &self.plugin_registry.view;
-        let offered = match run
-            .index
-            .as_deref()
-            .map(|index| index.offer(&run.platform, &run.rick))
-        {
+        let offered = match run.index.as_deref().map(|index| index.offer(run.host())) {
             Some(Offer::Plugins(offered)) => offered,
             // No list, or one that has nothing for this Rick.
             Some(Offer::PreRelease | Offer::TooOld) | None => Vec::new(),
@@ -527,10 +525,10 @@ impl App {
         found.map(|index| candidates[index].suggestion())
     }
 
-    /// The kinds of connection the suggested plugins would add to
-    /// `section` of the side panel, in the order the plugins are
-    /// suggested in: what follows the kinds that are there in the
-    /// section's *Add…*.
+    /// The kinds of connection for `section` of the side panel the
+    /// suggested plugins would add, in the order the plugins are
+    /// suggested in: what follows the kinds that are there in the menu
+    /// of *Connect…*.
     #[must_use]
     pub fn suggested_connections(&self, section: ConnectionSection) -> Vec<SuggestedConnection> {
         self.candidates()

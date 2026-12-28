@@ -8,7 +8,7 @@
 
 use ext::t;
 use ext::{
-    Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Shortcut, UiHost,
+    Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Shortcut, Text, UiHost,
 };
 use runtime::JobRunner;
 use types::Error;
@@ -40,8 +40,8 @@ impl Action for OpenContaining {
     fn id(&self) -> ActionId {
         ActionId("core.open_containing")
     }
-    fn label(&self) -> String {
-        t!("action-open-containing-folder")
+    fn label(&self) -> Text {
+        Text("action-open-containing-folder")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core
@@ -69,8 +69,8 @@ impl Action for OpenContainingInTab {
     fn id(&self) -> ActionId {
         ActionId("core.open_containing_tab")
     }
-    fn label(&self) -> String {
-        t!("action-open-containing-folder-in-new-tab")
+    fn label(&self) -> Text {
+        Text("action-open-containing-folder-in-new-tab")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core

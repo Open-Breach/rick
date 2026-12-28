@@ -855,7 +855,7 @@ fn part_number(done: usize) -> Result<u32, Error> {
     u32::try_from(done + 1)
         .ok()
         .filter(|n| *n <= 10_000)
-        .ok_or(Error::Unsupported("an object has at most 10 000 parts"))
+        .ok_or_else(|| Error::Unsupported(ext::i18n::label(ext::t!("s3-too-many-parts"))))
 }
 
 /// Reads the pipe into parts and uploads them; a pipe that closes before
@@ -948,10 +948,13 @@ async fn upload(
                         "the service assembled a shorter object than was sent; removing it"
                     );
                     let _ = client.delete(bucket, key).await;
-                    return Err(message(format!(
-                        "{key}: the service kept {kept} of {streamed} bytes from {} parts ({})",
-                        parts.len(),
-                        described.join("; ")
+                    return Err(message(t!(
+                        "s3-upload-short",
+                        key = key,
+                        kept = kept,
+                        sent = streamed,
+                        parts = parts.len(),
+                        list = described.join("; ")
                     )));
                 }
                 Ok(())
@@ -1005,9 +1008,7 @@ impl AsyncWrite for Upload {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Ok(Ok(()))) => Poll::Ready(Ok(())),
             Poll::Ready(Ok(Err(error))) => Poll::Ready(Err(std::io::Error::other(error))),
-            Poll::Ready(Err(_)) => Poll::Ready(Err(std::io::Error::other(
-                "the upload ended without a word",
-            ))),
+            Poll::Ready(Err(_)) => Poll::Ready(Err(std::io::Error::other(t!("s3-upload-ended")))),
         }
     }
 }

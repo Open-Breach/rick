@@ -1,16 +1,15 @@
 //! `rick-plugin-manifest <library> <plugins dir>`: places one plugin into a
 //! plugins directory for `cargo xtask bundle`.
 //!
-//! Loads the library once, reads the manifest its entry point registers,
+//! Loads the library once, reads the manifest the plugin registers,
 //! writes `<plugins dir>/<id>/plugin.toml` from it with this build's
 //! version of Rick and its toolchain (QUESTIONS.md 83,
-//! specs/plugin-distribution.md §3), copies the library beside the file and
-//! prints the id. A plugin whose manifest leaves this platform out (the
+//! specs/plugin-distribution.md §3), writes its translation files into
+//! `locales` and copies the library beside it, and prints the id. A plugin whose manifest leaves this platform out (the
 //! Spotlight connector on Linux) is not placed: the helper says so on its
 //! standard error and exits with [`NOT_FOR_THIS_PLATFORM`], and the bundler
 //! moves on (QUESTIONS.md 121). Built with the workspace, never shipped:
-//! the bundler runs it so that it needs no kernel crate of its own
-//! (QUESTIONS.md 81).
+//! the bundler runs it so that it needs no kernel crate of its own.
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -56,7 +55,10 @@ fn run() -> Result<String, Skip> {
     };
     let library = PathBuf::from(library);
     let plugins_dir = PathBuf::from(plugins_dir);
-    let toml = plugins_native::describe(&library)
+    let plugins_native::Inspected {
+        manifest: toml,
+        translations,
+    } = plugins_native::inspect(&library)
         .map_err(|e| Skip::Failed(format!("{}: {e}", library.display())))?;
     if !toml.platforms.iter().any(|p| p == std::env::consts::OS) {
         return Err(Skip::Platform(format!(
@@ -68,6 +70,8 @@ fn run() -> Result<String, Skip> {
     }
     let dir = plugins_dir.join(&toml.id);
     toml.write(&dir.join(MANIFEST_FILE))
+        .map_err(|e| Skip::Failed(e.to_string()))?;
+    plugins_native::write_translations(&dir, &translations)
         .map_err(|e| Skip::Failed(e.to_string()))?;
     let file = toml
         .library

@@ -1787,7 +1787,7 @@ fn screenshots_of_the_file_list() {
         // The glyphs come from the icon font, which the shell installs; a
         // bare harness gets it here.
         let fake = Fake::new().unwrap_or_else(|e| panic!("{e}"));
-        ui_egui::fonts::install(&portal.ctx, &platform::SystemFonts::system_fonts(&fake));
+        ui_egui::fonts::install(&portal.ctx, platform::SystemFonts::system_fonts(&fake));
         portal.step();
         portal.step();
         let image = portal
@@ -1947,6 +1947,80 @@ fn screenshots_of_the_column_header() {
             &mut harness,
             &format!("column-header-{theme_name}-{density_name}"),
         );
+    }
+}
+
+/// Long names shortened in their middle and folders in blue, in the
+/// details view of a wide pane beside a narrow one, where every column
+/// stays, and in the List view, with a folder and a file selected, in Light
+/// and Dark.
+#[test]
+#[ignore = "needs a wgpu adapter; CI runs it and uploads the images"]
+fn screenshots_of_long_names_in_wide_and_narrow_panes() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let folder = "Photographs of the appartment in Zurich, all rooms, 2026";
+    for name in ["Camera", folder] {
+        fs::create_dir(dir.path().join(name)).unwrap_or_else(|e| panic!("{e}"));
+    }
+    let video = "Camera white appartment 5-14-2026 1.32.41pm GMT2 - 1.33.08pm GMT2.mp4";
+    for (name, size) in [
+        (video, 48_300_000),
+        (
+            "Invoice Muster & Partner AG March 2026 final version.pdf",
+            1_071_000,
+        ),
+        ("LICENSE", 1070),
+        ("notes.md", 420),
+        ("quarterly-report-with-all-the-appendices.xlsx", 87_000),
+        ("scan.tiff", 7_300_000),
+    ] {
+        fs::File::create(dir.path().join(name))
+            .and_then(|file| file.set_len(size))
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
+    let mut harness = shell(dir.path(), egui::vec2(1100.0, 560.0));
+    let pane = harness.state().app().model().focused;
+    let handle = |harness: &mut Harness<'_, RickUi>, command: app::Command| {
+        harness
+            .state_mut()
+            .app_mut()
+            .handle(command, &mut Vec::new());
+        settle(harness);
+    };
+    let dir = model::SplitDir::Right;
+    handle(&mut harness, app::Command::Split { pane, dir });
+    handle(&mut harness, app::Command::FocusPane(pane));
+    let folder_and_video = harness
+        .state()
+        .app()
+        .model()
+        .active_tab(pane)
+        .map_or_default(|(_, tab)| {
+            tab.rows()
+                .filter(|entry| entry.name == folder || entry.name == video)
+                .map(|entry| entry.id)
+                .collect::<Vec<_>>()
+        });
+    let change = SelectionChange::Set(folder_and_video);
+    handle(&mut harness, app::Command::Select { pane, change });
+    for (theme, name) in [(Theme::Light, "light"), (Theme::Dark, "dark")] {
+        let change = SettingsChange::Theme(theme);
+        handle(&mut harness, app::Command::Settings(change));
+        for (view, view_name) in [
+            (model::ViewMode::Details, "details"),
+            (model::ViewMode::List, "list"),
+            (model::ViewMode::Icons(model::IconSize::Large), "icons"),
+        ] {
+            handle(&mut harness, app::Command::SetView { pane, mode: view });
+            for width in [1500.0, 900.0] {
+                harness.set_size(egui::vec2(width, 560.0));
+                settle(&mut harness);
+                shoot(
+                    &mut harness,
+                    &format!("long-names-{view_name}-{width}-{name}"),
+                );
+            }
+        }
     }
 }
 
@@ -2547,10 +2621,10 @@ fn screenshots_of_a_form_field_from_the_clipboard() {
         harness
             .state_mut()
             .queue(Intent::Action(ext::ActionId("git.clone")), pane);
-        for _ in 0..8 {
-            harness.step();
-        }
-        harness.get_by_label("Clone repository");
+        // The clipboard is read off the UI thread first.
+        step_until(&mut harness, Duration::from_secs(10), |h| {
+            h.query_by_label("Clone repository").is_some()
+        });
         shoot(&mut harness, &format!("features-clone-clipboard-{name}"));
     }
 }
@@ -2601,7 +2675,7 @@ fn screenshots_of_the_side_panels_menus() {
         drawn(&mut harness);
         for (row, shot) in [
             ("Documents", "place"),
-            ("This Machine", "header"),
+            ("This machine", "header"),
             ("HOLIDAY", "drive"),
         ] {
             // The row by its name; a drive's card is named with more.
@@ -2706,7 +2780,8 @@ fn screenshots_of_a_drives_properties() {
 
 /// Issue 60: the side panel — the Places rows with the Trash pill, the
 /// section headers, the drive cards and the operations drawer with two
-/// running jobs — in Light and Dark at both densities.
+/// running jobs — in Light and Dark at both densities, with the pane under
+/// no row and then at Home while Pictures is dragged down the list.
 #[test]
 #[ignore = "needs a wgpu adapter; CI runs it and uploads the images"]
 fn screenshots_of_the_side_panel() {
@@ -2882,6 +2957,55 @@ fn screenshots_of_the_side_panel() {
             &mut harness,
             &format!("side-panel-{theme_name}-{density_name}"),
         );
+        let row = |harness: &Harness<'_, RickUi>, name: &str| {
+            let mut rows = harness.query_all_by_label(name).map(|node| node.rect());
+            rows.find(|rect| rect.center().x < 220.0)
+                .unwrap_or_else(|| panic!("no row {name}"))
+        };
+        let home = row(&harness, "Home").center();
+        click_point(&mut harness, home, egui::PointerButton::Primary);
+        // The jobs keep the app busy, so it never settles.
+        let listed = |harness: &mut Harness<'_, RickUi>, folder: &Path| {
+            let folder = local(folder);
+            step_until(harness, Duration::from_secs(5), |h| {
+                let model = h.state().app().model();
+                let tab = model.active_tab(model.focused).map(|(_, tab)| tab);
+                tab.is_some_and(|tab| tab.location == folder)
+            });
+        };
+        listed(&mut harness, &fake.home_dir());
+        let from = row(&harness, "Pictures");
+        let to = from.center() + egui::vec2(10.0, from.height() * 1.3);
+        harness.event(egui::Event::PointerMoved(from.center()));
+        harness.step();
+        harness.event(egui::Event::PointerButton {
+            pos: from.center(),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.step();
+        harness.event(egui::Event::PointerMoved(to));
+        hold_still(&mut harness, 40);
+        shoot(
+            &mut harness,
+            &format!("side-panel-moving-{theme_name}-{density_name}"),
+        );
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        harness.event(egui::Event::PointerButton {
+            pos: to,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.step();
+        let pane = harness.state().app().model().focused;
+        let back = app::Command::Back(pane);
+        harness.state_mut().app_mut().handle(back, &mut Vec::new());
+        harness.event(egui::Event::PointerMoved(egui::pos2(960.0, 30.0)));
+        listed(&mut harness, &deep);
+        hold_still(&mut harness, 20);
     }
     let _ = go_tx.send(true);
     step_until(&mut harness, Duration::from_secs(20), |h| {
@@ -3465,7 +3589,8 @@ fn screenshots_of_the_small_items() {
     use egui_kittest::kittest::{NodeT as _, Queryable as _};
     use ext::{
         API_VERSION, Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability,
-        Capabilities, Extension, Manifest, Platforms, Points, Registry, Shortcut, UiHost, Version,
+        Capabilities, Extension, Manifest, Platforms, Points, Registry, Shortcut, Text, UiHost,
+        Version,
     };
     use types::Error;
 
@@ -3475,8 +3600,8 @@ fn screenshots_of_the_small_items() {
         fn id(&self) -> ActionId {
             ActionId("test.sync")
         }
-        fn label(&self) -> String {
-            "Sync photos".to_owned()
+        fn label(&self) -> Text {
+            Text("Sync photos")
         }
         fn group(&self) -> ActionGroup {
             ActionGroup::Core
@@ -3532,6 +3657,7 @@ fn screenshots_of_the_small_items() {
                 id: types::ExtId("test-sync"),
                 name: "Sync",
                 description: "",
+                icon: "",
                 version: Version::new(1, 0, 0),
                 api_version: API_VERSION,
                 requires: Capabilities::empty(),
@@ -3539,6 +3665,7 @@ fn screenshots_of_the_small_items() {
                 platforms: Platforms::ALL,
                 previews: &[],
                 markers: &[],
+                permissions: &[],
                 connections: &[],
                 commands: &[],
             })),
@@ -3791,11 +3918,14 @@ fn screenshots_of_the_extensions_dialogue() {
             id: manifest.id.0.to_owned(),
             name: manifest.name.to_owned(),
             description: manifest.description.to_owned(),
+            icon: manifest.icon.to_owned(),
             version: manifest.version.to_string(),
             points: manifest.points,
             previews: manifest.previews.iter().map(|p| (*p).to_owned()).collect(),
             markers: Vec::new(),
             connections: Vec::new(),
+            unknown_kinds: Vec::new(),
+            permissions: Vec::new(),
             status: PluginStatus::Loaded,
             path: beside.join(manifest.id.0),
             built_in: true,
@@ -3809,9 +3939,7 @@ fn screenshots_of_the_extensions_dialogue() {
         ..row(&ext_preview_office::OfficePreview::new())
     });
     rows.push(Plugin {
-        status: PluginStatus::Refused(
-            "built with rustc 1.97.0, and this Rick with rustc 1.99.1".to_owned(),
-        ),
+        status: PluginStatus::Refused("Built for an older Rick".to_owned()),
         ..row(&ext_search_tracker::TrackerExtension::new())
     });
     let per_user = fake.config_dir().join("plugins");
@@ -3820,11 +3948,14 @@ fn screenshots_of_the_extensions_dialogue() {
         name: "Word count".to_owned(),
         description: "Counts the words, lines and characters of the selected text files."
             .to_owned(),
+        icon: String::new(),
         version: "1.2.0".to_owned(),
         points: ext::Points::ACTION,
         previews: Vec::new(),
         markers: Vec::new(),
         connections: Vec::new(),
+        unknown_kinds: Vec::new(),
+        permissions: Vec::new(),
         status: PluginStatus::Loaded,
         path: per_user.join("word-count"),
         built_in: false,
@@ -3946,6 +4077,7 @@ fn suggestions_window(
             2_252_800,
         ),
         (Box::new(ext_preview_3d::Preview3d::new()), 9_420_800),
+        (Box::new(ext_preview_raw::RawPreview::new()), 1_433_600),
     ];
     let plugins: Vec<serde_json::Value> = separate
         .iter()
@@ -3989,8 +4121,7 @@ fn suggestions_window(
 /// row of the *No previewer* card where the hex view is not loaded. In
 /// the file list: the bar between the toolbar and the list of a pane
 /// that entered a Git work tree, beside a pane that did not. In the side
-/// panel: *Add…* of Cloud, shown because the registry offers cloud
-/// plugins, and of Network, each listing the kinds with their sizes.
+/// panel: the menu of *Connect…*, listing the kinds with their sizes.
 /// After **Install**: the bar that reads *Git is installed. Restart Rick
 /// to use it.* The Behaviour page with *Suggest plugins*, and the
 /// Extensions dialogue on a plugin that is *Not suggested*.
@@ -4151,36 +4282,19 @@ fn screenshots_of_the_plugin_suggestions() {
     std::mem::drop(harness);
 
     // The side panel: no cloud plugin is loaded and the registry offers
-    // three, so the Cloud section is there with *Add…*, which lists them
-    // with their sizes; Network's lists SSH.
+    // three, and SSH, which *Connect…* lists with their sizes.
     let (mut harness, _server) = suggestions_window(&projects, previewers());
-    for (section, scene) in [("Cloud", "cloud"), ("Network", "network")] {
+    {
         for (theme, mode) in modes {
             set(&mut harness, theme);
-            let header = harness.get_by_label(section).rect();
-            let add = harness
-                .query_all_by_label("Add…")
-                .map(|node| node.rect())
-                .filter(|rect| rect.top() >= header.bottom() - 1.0)
-                .min_by(|a, b| a.top().total_cmp(&b.top()))
-                .unwrap_or_else(|| panic!("no Add… under {section}"));
-            harness.event(egui::Event::PointerMoved(add.center()));
-            harness.step();
-            for pressed in [true, false] {
-                harness.event(egui::Event::PointerButton {
-                    pos: add.center(),
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: egui::Modifiers::NONE,
-                });
-                harness.step();
-            }
+            let row = harness.get_by_label("Connect…").rect().center();
+            click_point(&mut harness, row, egui::PointerButton::Primary);
             // The pointer rests on the first entry, as it does after the
             // click that opened the list.
             for _ in 0..6 {
                 harness.step();
             }
-            shoot(&mut harness, &format!("suggest-add-{scene}-{mode}"));
+            shoot(&mut harness, &format!("suggest-connect-{mode}"));
             harness.key_press(egui::Key::Escape);
             for _ in 0..4 {
                 harness.step();
@@ -4203,11 +4317,14 @@ fn screenshots_of_the_plugin_suggestions() {
             id: manifest.id.0.to_owned(),
             name: manifest.name.to_owned(),
             description: manifest.description.to_owned(),
+            icon: manifest.icon.to_owned(),
             version: tests::registry::RICK.to_owned(),
             points: manifest.points,
             previews: Vec::new(),
             markers: vec![".git".to_owned()],
             connections: Vec::new(),
+            unknown_kinds: Vec::new(),
+            permissions: Vec::new(),
             status: app::PluginStatus::Installed,
             path: Path::new("/home/serge/.config/rick/plugins/git").to_owned(),
             built_in: false,
@@ -4265,7 +4382,7 @@ fn screenshots_of_the_plugin_suggestions() {
     for _ in 0..4 {
         harness.step();
     }
-    for name in ["Available 8", "Git"] {
+    for name in ["Available 9", "Git"] {
         harness
             .get_by_role_and_label(egui::accesskit::Role::RadioButton, name)
             .click();
@@ -4304,6 +4421,9 @@ fn screenshots_of_the_available_plugins() {
         Arc::new(ext_preview_archive::ArchivePreview::new()),
         Arc::new(ext_preview_hex::HexPreview::new()),
         Arc::new(ext_preview_icons::IconsPreview::new()),
+        Arc::new(ext_preview_sheet::SheetPreview::new()),
+        Arc::new(ext_preview_font::FontPreview::new()),
+        Arc::new(ext_preview_ebook::EbookPreview::new()),
         Arc::new(ext_preview_markup::MarkupPreview::new()),
         Arc::new(ext_search_walk::WalkExtension::new()),
         Arc::new(ext_action_rename::RenameExtension::new()),
@@ -4319,11 +4439,14 @@ fn screenshots_of_the_available_plugins() {
                 id: manifest.id.0.to_owned(),
                 name: manifest.name.to_owned(),
                 description: manifest.description.to_owned(),
+                icon: manifest.icon.to_owned(),
                 version: registry::RICK.to_owned(),
                 points: manifest.points,
                 previews: manifest.previews.iter().map(|p| (*p).to_owned()).collect(),
                 markers: Vec::new(),
                 connections: Vec::new(),
+                unknown_kinds: Vec::new(),
+                permissions: Vec::new(),
                 status: PluginStatus::Loaded,
                 path: beside.join(manifest.id.0),
                 built_in: true,
@@ -4345,6 +4468,8 @@ fn screenshots_of_the_available_plugins() {
             2_252_800,
         ),
         (Box::new(ext_preview_3d::Preview3d::new()), 9_420_800),
+        (Box::new(ext_preview_raw::RawPreview::new()), 1_433_600),
+        (Box::new(ext_preview_mail::MailPreview::new()), 3_072_000),
         (
             Box::new(ext_preview_media::MediaPreview::new()),
             148_897_792,
@@ -4415,7 +4540,7 @@ fn screenshots_of_the_available_plugins() {
         shoot(&mut harness, &format!("extensions-installed-{mode}"));
     }
     // The *Available* list, on its first plugin.
-    choose(&mut harness, "Available 9");
+    choose(&mut harness, "Available 11");
     settle(&mut harness);
     for (theme, mode) in modes {
         set(&mut harness, theme);
@@ -4585,12 +4710,15 @@ fn screenshots_of_a_plugin_update() {
             id: manifest.id.0.to_owned(),
             name: manifest.name.to_owned(),
             description: manifest.description.to_owned(),
+            icon: manifest.icon.to_owned(),
             version: version.to_owned(),
             points: manifest.points,
             previews: manifest.previews.iter().map(|p| (*p).to_owned()).collect(),
             markers: Vec::new(),
             connections: Vec::new(),
             status,
+            unknown_kinds: Vec::new(),
+            permissions: Vec::new(),
             path: dir.join(manifest.id.0),
             built_in: dir == beside,
             removed: false,
@@ -4616,6 +4744,8 @@ fn screenshots_of_a_plugin_update() {
             source: Origin::Registry,
             version: "0.5.0".to_owned(),
             sha256: "00".repeat(32),
+            // The Rick before wrote no such field.
+            folder_sha256: String::new(),
             url: None,
         };
         Record::note(&per_user, &user.path, noted).unwrap_or_else(|e| panic!("{e}"));
@@ -6082,7 +6212,7 @@ fn screenshots_of_the_about_dialog() {
         contributors: "Claude\nSerge\n",
         roles: "",
         plugins_dir: None,
-        third_party: None,
+        third_party: ui_egui::about::ThirdParty::default(),
         plugin_licences: Vec::new(),
     };
     harness.state_mut().set_build(build);
@@ -6175,7 +6305,7 @@ fn screenshots_of_the_third_party_licences() {
         contributors: "Claude\nSerge\n",
         roles: "",
         plugins_dir: None,
-        third_party: Some(vec![
+        third_party: vec![
             component(
                 "egui",
                 "0.36.2",
@@ -6240,7 +6370,8 @@ fn screenshots_of_the_third_party_licences() {
                 "https://github.com/image-rs/image",
                 apache,
             ),
-        ]),
+        ]
+        .into(),
         plugin_licences: Vec::new(),
     };
     harness.state_mut().set_build(build);
@@ -7021,7 +7152,7 @@ fn readme_window(theme: Theme) -> Harness<'static, RickUi> {
 }
 
 /// One provider's connection dialogue in the shell: only its plugin is
-/// loaded, so its section offers the one *Add connection…* row.
+/// loaded, so *Connect…* offers its kind beside the network share.
 fn connection_shell(
     extension: Arc<dyn ext::Extension>,
     theme: Theme,
@@ -7071,6 +7202,114 @@ fn click_point(harness: &mut Harness<'_, RickUi>, at: egui::Pos2, button: egui::
     }
 }
 
+/// Network shares and drives that are not mounted: the side panel with a
+/// connected share and a plugged-in drive, the overview of This Machine
+/// with *Mount*, the *Add network share* dialogue at rest and with a
+/// refused address, and the question for a password.
+#[test]
+#[ignore = "renders screenshots; run with --ignored on a machine with a GPU adapter"]
+fn screenshots_of_network_shares_and_unmounted_drives() {
+    let volume = |name: &str, mount_point: &str, kind, total: Option<u64>| platform::Volume {
+        name: name.into(),
+        mount_point: mount_point.into(),
+        kind,
+        fs_type: "ext4".into(),
+        device: None,
+        total,
+        free: total.map(|total| total / 3),
+        read_only: false,
+        system: false,
+    };
+    for (theme, density) in LOOKS {
+        let look = look(theme, density);
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+        let fixed = platform::VolumeKind::Fixed;
+        fake.add_volume(volume("System", "/", fixed, Some(512 << 30)));
+        fake.set_unmounted(vec![
+            platform::UnmountedVolume {
+                name: "HOLIDAY".into(),
+                device: "/dev/sdb1".into(),
+                kind: platform::VolumeKind::Removable,
+                fs_type: "exfat".into(),
+                size: Some(64 << 30),
+            },
+            platform::UnmountedVolume {
+                name: "Kingston DataTraveler with a long name".into(),
+                device: "/dev/sdc1".into(),
+                kind: platform::VolumeKind::Removable,
+                fs_type: "vfat".into(),
+                size: Some(32 << 30),
+            },
+        ]);
+        let host = Arc::new(EguiHost::new());
+        let app = app::App::new(app::Config {
+            platform: fake.clone(),
+            ui: host.clone(),
+            extensions: vec![Arc::new(ext_ssh::SshExtension::new())],
+            config_dir: Some(fake.config_dir()),
+            start: Some(local(dir.path())),
+        });
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1100.0, 760.0))
+            .with_pixels_per_point(2.0)
+            .build_eframe(move |cc| RickUi::new(app, host, &cc.egui_ctx));
+        let send = |harness: &mut Harness<'_, RickUi>, command: app::Command| {
+            let app = harness.state_mut().app_mut();
+            app.handle(command, &mut Vec::new());
+            settle(harness);
+        };
+        for change in [
+            SettingsChange::Theme(theme),
+            SettingsChange::Density(density),
+        ] {
+            send(&mut harness, app::Command::Settings(change));
+        }
+        let pane = harness.state().app().model().focused;
+        let address =
+            |text: &str| platform::ShareAddress::parse(text).unwrap_or_else(|e| panic!("{e}"));
+        for text in ["smb://nas/projects", "nfs://nas/media"] {
+            let address = address(text);
+            send(&mut harness, app::Command::ConnectShare { pane, address });
+        }
+        hold_still(&mut harness, 8);
+        shoot(&mut harness, &format!("shares-panel-{look}"));
+        for (at, name) in [("This machine", "machine"), ("Network", "network")] {
+            let header = harness.get_by_label(at).rect().center();
+            click_point(&mut harness, header, egui::PointerButton::Primary);
+            settle(&mut harness);
+            shoot(&mut harness, &format!("shares-overview-{name}-{look}"));
+        }
+        for step in ["Connect…", "Network share"] {
+            let at = harness.get_by_label(step).rect().center();
+            click_point(&mut harness, at, egui::PointerButton::Primary);
+        }
+        hold_still(&mut harness, 8);
+        shoot(&mut harness, &format!("shares-add-{look}"));
+        harness.event(egui::Event::Text("smb://nas".into()));
+        harness.step();
+        harness.key_press(egui::Key::Enter);
+        hold_still(&mut harness, 8);
+        shoot(&mut harness, &format!("shares-add-refused-{look}"));
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        fake.set_share_host(platform::FakeShareHost::Password("x".into()));
+        let address = address("smb://nas/private");
+        let connect = app::Command::ConnectShare { pane, address };
+        harness
+            .state_mut()
+            .app_mut()
+            .handle(connect, &mut Vec::new());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while harness.state().app().model().questions.is_empty() {
+            assert!(std::time::Instant::now() < deadline, "no question");
+            harness.step();
+        }
+        hold_still(&mut harness, 8);
+        shoot(&mut harness, &format!("shares-password-{look}"));
+    }
+}
+
 /// Issue 311: the *Add connection…* and *Edit…* dialogues of S3, Azure
 /// Blob, Google Cloud Storage and SSH, in light and dark, Comfortable and
 /// Compact, for the pull request to show against the style guide.
@@ -7081,7 +7320,7 @@ fn screenshots_of_the_connection_dialogues() {
     let providers: [(&str, &str, Make, &[(&str, &str)]); 4] = [
         (
             "s3",
-            "s3",
+            "Amazon S3",
             || Arc::new(ext_vfs_s3::S3Extension::new()),
             &[
                 ("endpoint", "https://abc123.r2.cloudflarestorage.com"),
@@ -7094,34 +7333,31 @@ fn screenshots_of_the_connection_dialogues() {
         ),
         (
             "azure",
-            "azure",
+            "Azure Blob Storage",
             || Arc::new(ext_vfs_azure::AzureExtension::new()),
             &[("account", "rickstorage"), ("key", "bm90LWEtcmVhbC1rZXk=")],
         ),
         (
             "gcs",
-            "gcs",
+            "Google Cloud Storage",
             || Arc::new(ext_vfs_gcs::GcsExtension::new()),
             &[("project", "rick-project")],
         ),
         (
             "ssh",
-            "ssh",
+            "SSH server",
             || Arc::new(ext_ssh::SshExtension::new()),
             &[("host", "nas.example.org"), ("user", "serge")],
         ),
     ];
-    for (name, provider, make, values) in providers {
+    for (name, kind, make, values) in providers {
         for (theme, density) in LOOKS {
             let look = look(theme, density);
             let (mut harness, _dir) = connection_shell(make(), theme, density);
-            let add = harness
-                .query_all_by_label_contains("Add connection")
-                .next()
-                .unwrap_or_else(|| panic!("{name}: the Add connection row"))
-                .rect()
-                .center();
-            click_point(&mut harness, add, egui::PointerButton::Primary);
+            let row = harness.get_by_label("Connect…").rect().center();
+            click_point(&mut harness, row, egui::PointerButton::Primary);
+            let kind = harness.get_by_label(kind).rect().center();
+            click_point(&mut harness, kind, egui::PointerButton::Primary);
             // A long form finds its height over a few frames.
             hold_still(&mut harness, 8);
             shoot(&mut harness, &format!("connection-add-{name}-{look}"));
@@ -7132,7 +7368,7 @@ fn screenshots_of_the_connection_dialogues() {
             // A saved connection, and its Edit… dialogue from the row's menu.
             harness.state_mut().app_mut().handle(
                 app::Command::AddConnection {
-                    provider: types::ProviderId::intern(provider),
+                    provider: types::ProviderId::intern(name),
                     name: "acme-prod".into(),
                     values: values
                         .iter()
@@ -7374,5 +7610,122 @@ fn screenshots_of_the_drive_table_and_the_empty_overviews() {
             hold_still(&mut harness, 4);
             shoot(&mut harness, &format!("overview-{name}-{look}"));
         }
+    }
+}
+
+/// The details list grouped by type with one group collapsed, the menu of
+/// the column header with Created ticked, and the size of a folder as
+/// *Calculate size* found it, in Light and Dark.
+#[test]
+#[ignore = "needs a wgpu adapter; CI runs it and uploads the images"]
+fn screenshots_of_groups_columns_and_a_folder_size() {
+    use egui_kittest::kittest::Queryable as _;
+    let (_dir, deep) = sample_tree();
+    fs::write(deep.join("raw/scan.raw"), vec![0u8; 5_400_000]).unwrap_or_else(|e| panic!("{e}"));
+    let mut harness = shell(&deep, egui::vec2(1400.0, 900.0));
+    let pane = harness.state().app().model().focused;
+    let handle = |harness: &mut Harness<'_, RickUi>, command: app::Command| {
+        harness
+            .state_mut()
+            .app_mut()
+            .handle(command, &mut Vec::new());
+        settle(harness);
+    };
+    let tab = harness
+        .state()
+        .app()
+        .model()
+        .active_tab(pane)
+        .map_or_else(|| panic!("no tab"), |(id, _)| id);
+    handle(
+        &mut harness,
+        app::Command::ShowColumns {
+            tab,
+            columns: [("created".to_owned(), true)].into(),
+        },
+    );
+    harness.get_by_label("raw").click();
+    settle(&mut harness);
+    handle(&mut harness, app::Command::CalculateSizes(pane));
+    for (theme, name) in [(Theme::Light, "light"), (Theme::Dark, "dark")] {
+        handle(
+            &mut harness,
+            app::Command::Settings(SettingsChange::Theme(theme)),
+        );
+        shoot(&mut harness, &format!("folder-size-{name}"));
+
+        let band = harness
+            .state()
+            .header_band(tab)
+            .unwrap_or_else(|| panic!("no header"));
+        let at = egui::pos2(band.center().x, band.center().y);
+        harness.hover_at(at);
+        harness.step();
+        for pressed in [true, false] {
+            harness.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            });
+            harness.step();
+        }
+        settle(&mut harness);
+        shoot(&mut harness, &format!("column-menu-{name}"));
+        harness.key_press(egui::Key::Escape);
+        settle(&mut harness);
+
+        for by in [model::Column::Type, model::Column::Modified] {
+            handle(&mut harness, app::Command::GroupBy { pane, by: Some(by) });
+            if by == model::Column::Type {
+                handle(
+                    &mut harness,
+                    app::Command::CollapseGroup {
+                        pane,
+                        group: model::GroupKey::Type("PNG".to_owned()),
+                        collapsed: true,
+                    },
+                );
+            }
+            let by = format!("{by:?}").to_lowercase();
+            shoot(&mut harness, &format!("grouped-by-{by}-{name}"));
+        }
+        harness.get_by_label("View options").click();
+        settle(&mut harness);
+        harness.get_by_label_contains("Group by").hover();
+        settle(&mut harness);
+        shoot(&mut harness, &format!("group-by-menu-{name}"));
+        // The columns, then the file types with a kind unfolded and a filter
+        // of a kind and of one type of another.
+        for (entry, shot) in [("Columns", "columns"), ("File types", "file-types")] {
+            harness
+                .get_by_label_contains(&format!("{entry} \u{23f5}"))
+                .hover();
+            settle(&mut harness);
+            shoot(&mut harness, &format!("view-options-{shot}-{name}"));
+        }
+        harness.get_by_label("Show the types of Documents").click();
+        settle(&mut harness);
+        for row in ["PDF", "Images, PNG, 9"] {
+            let at = harness
+                .get_by_role_and_label(egui::accesskit::Role::CheckBox, row)
+                .rect();
+            harness.hover_at(at.center());
+            harness.step();
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::CheckBox, row)
+                .click();
+            settle(&mut harness);
+        }
+        settle(&mut harness);
+        shoot(&mut harness, &format!("view-options-filtered-{name}"));
+        handle(&mut harness, app::Command::TypeFilter { pane, types: None });
+        harness.key_press(egui::Key::Escape);
+        settle(&mut harness);
+        harness.key_press(egui::Key::Escape);
+        settle(&mut harness);
+        handle(&mut harness, app::Command::GroupBy { pane, by: None });
+        harness.get_by_label("raw").click();
+        settle(&mut harness);
     }
 }

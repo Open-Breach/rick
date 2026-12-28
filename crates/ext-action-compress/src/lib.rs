@@ -19,8 +19,6 @@
 
 mod actions;
 
-use std::sync::Arc;
-
 use ext::{API_VERSION, Capabilities, Extension, Manifest, Platforms, Points, Registry, Version};
 use types::{Error, ExtId};
 
@@ -52,6 +50,7 @@ impl CompressExtension {
                 id: ID,
                 name: "Compress and extract",
                 description: "Compresses the selection into zip, tar.gz, tar.zst, 7z and other archives, and extracts an archive here, into a folder of its own or to a folder you choose.",
+                icon: "FILE_ARCHIVE",
                 version: Version::parse(env!("CARGO_PKG_VERSION"))
                     .unwrap_or_else(|_| Version::new(0, 0, 0)),
                 api_version: API_VERSION,
@@ -60,6 +59,7 @@ impl CompressExtension {
                 platforms: Platforms::ALL,
                 previews: &[],
                 markers: &[],
+                permissions: &[ext::permission::FILESYSTEM],
                 connections: &[],
                 commands: &[],
             },
@@ -84,7 +84,8 @@ impl Extension for CompressExtension {
     }
 }
 
-ext::plugin!(|| Arc::new(CompressExtension::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(|| std::sync::Arc::new(CompressExtension::new()) as _);
 
 #[cfg(test)]
 mod tests;

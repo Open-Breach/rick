@@ -27,8 +27,8 @@
 //! Pure Rust throughout: the `ico` and `icns` crates and an XPM parser of
 //! the crate's own ([`xpm`]); no third-party library. This crate is a
 //! plugin: it builds as a `cdylib` the host loads from
-//! `plugins/preview-icons/` through the entry point [`ext::plugin!`]
-//! declares, and as an `rlib` for the binary's opt-in `preview-icons`
+//! `plugins/preview-icons/` through the entry point its last lines
+//! declare, and as an `rlib` for the binary's opt-in `preview-icons`
 //! feature and the tests.
 
 // `deny`, not `forbid`: the entry point's export carries its own
@@ -41,10 +41,11 @@ pub mod xpm;
 
 use std::sync::Arc;
 
+use ext::i18n::number;
 use ext::{
     API_VERSION, Capabilities, ControlId, ControlValue, Extension, Frame, Icon, InfoSection,
     Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider, Registry,
-    RenderRequest, Text, TextLayer, Transport, Version, async_trait,
+    RenderRequest, Text, TextLayer, Version, async_trait, t,
 };
 use types::{CancelToken, Entry, EntryKind, Error, ExtId, Location};
 
@@ -91,6 +92,7 @@ impl IconsPreview {
                 id: ID,
                 name: "Icon preview",
                 description: "Previews icon files, ICO, CUR, ICNS and XPM, with every size in the file as a page.",
+                icon: "IMAGE",
                 version: Version::parse(env!("CARGO_PKG_VERSION"))
                     .unwrap_or_else(|_| Version::new(0, 0, 0)),
                 api_version: API_VERSION,
@@ -99,6 +101,7 @@ impl IconsPreview {
                 platforms: Platforms::ALL,
                 previews: PREVIEWS,
                 markers: &[],
+                permissions: &[],
                 connections: &[],
                 commands: &[],
             },
@@ -112,13 +115,17 @@ impl Extension for IconsPreview {
     }
 
     fn register(&self, reg: &mut Registry) -> Result<(), Error> {
-        reg.translations(&[("en", include_str!("../locales/en.ftl"))]);
+        reg.translations(&[
+            ("en", include_str!("../locales/en.ftl")),
+            ("de", include_str!("../locales/de.ftl")),
+        ]);
         reg.previewer(Arc::new(IconsPreviewer));
         Ok(())
     }
 }
 
-ext::plugin!(|| Arc::new(IconsPreview::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(|| Arc::new(IconsPreview::new()) as Arc<dyn Extension>);
 
 /// Previews icon containers.
 #[derive(Debug, Default)]
@@ -150,7 +157,9 @@ impl Previewer for IconsPreviewer {
     ) -> Result<Box<dyn PreviewDoc>, Error> {
         let bytes = ext::read_bytes(&*provider, loc, Some(MAX_BYTES + 1), &cancel).await?;
         if bytes.len() > MAX_BYTES {
-            return Err(Error::Unsupported("icon container larger than 64 MiB"));
+            return Err(Error::Unsupported(ext::i18n::label(t!(
+                "preview-icons-too-large"
+            ))));
         }
         let doc = IconDoc::new(&bytes)?;
         tracing::debug!(
@@ -198,15 +207,9 @@ impl IconDoc {
     /// `Error::Io` when the container does not parse (a truncated file, an
     /// XPM with a bad colour) or when no variant of it can be decoded.
     pub fn new(bytes: &[u8]) -> Result<Self, Error> {
-        let invalid = |message: String| {
-            Error::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                message,
-            ))
-        };
         let (container, xpm, layer) = if xpm::is_xpm(bytes) {
             let text = String::from_utf8_lossy(bytes).into_owned();
-            let picture = xpm::parse(&text).map_err(|e| invalid(format!("XPM: {e}")))?;
+            let picture = xpm::parse(&text).map_err(container::damaged)?;
             let container = Container {
                 format: Format::Xpm,
                 variants: vec![Variant {
@@ -235,16 +238,18 @@ impl IconDoc {
             .map(|(i, _)| i)
             .collect();
         if pages.is_empty() {
-            let reasons: Vec<String> = container
+            let mut reasons: Vec<String> = container
                 .variants
                 .iter()
                 .filter_map(|v| v.pixels.as_ref().err().cloned())
                 .collect();
-            return Err(invalid(format!(
-                "no variant of the {} can be decoded: {}",
-                container.format.name(),
-                if reasons.is_empty() {
-                    "it holds none".to_owned()
+            // Every damaged variant gives the same reason: say it once.
+            reasons.dedup();
+            return Err(container::invalid(t!(
+                "preview-icons-none-decodable",
+                format = container.format.name(),
+                reasons = if reasons.is_empty() {
+                    t!("preview-icons-holds-none")
                 } else {
                     reasons.join("; ")
                 }
@@ -416,31 +421,38 @@ impl PreviewDoc for IconDoc {
     /// an XPM its size, colours and characters per pixel.
     fn sections(&self) -> Vec<InfoSection> {
         let format = self.container.format;
-        let mut rows = vec![("Format".to_owned(), format.name().to_owned())];
+        let mut rows = vec![(t!("preview-icons-format"), format.name().to_owned())];
         if let (Some((colors, chars)), Some(picture)) = (self.xpm, self.container.variants.first())
         {
             rows.push((
-                "Dimensions".to_owned(),
+                t!("preview-icons-dimensions"),
                 format!("{} × {}", picture.width, picture.height),
             ));
-            rows.push(("Colours".to_owned(), colors.to_string()));
-            rows.push(("Chars per pixel".to_owned(), chars.to_string()));
+            rows.push((t!("preview-icons-colours"), colors.to_string()));
+            rows.push((t!("preview-icons-chars-per-pixel"), chars.to_string()));
         } else {
             let skipped = self.skipped();
             let total = self.container.variants.len();
             rows.push((
-                "Variants".to_owned(),
+                t!("preview-icons-variants"),
                 if skipped > 0 {
-                    format!("{total} ({skipped} not decodable)")
+                    t!(
+                        "preview-icons-variants-skipped",
+                        total = total,
+                        skipped = skipped
+                    )
                 } else {
                     total.to_string()
                 },
             ));
             for (i, variant) in self.container.variants.iter().enumerate() {
-                rows.push((format!("Variant {}", i + 1), variant.describe()));
+                rows.push((
+                    t!("preview-icons-variant", number = i + 1),
+                    variant.describe(),
+                ));
             }
         }
-        rows.push(("Size".to_owned(), format_size(self.file_size as u64)));
+        rows.push((t!("preview-icons-size"), format_size(self.file_size as u64)));
         vec![InfoSection {
             id: "file",
             title: Text("preview-icons-file-info"),
@@ -458,16 +470,10 @@ impl PreviewDoc for IconDoc {
             if let Some(picture) = self.container.variants.first() {
                 status.push(format!("{} × {}", picture.width, picture.height));
             }
-            status.push(format!(
-                "{colors} colour{}",
-                if colors == 1 { "" } else { "s" }
-            ));
+            status.push(t!("preview-icons-colour-count", count = colors));
         } else {
             let total = self.container.variants.len();
-            status.push(format!(
-                "{total} variant{}",
-                if total == 1 { "" } else { "s" }
-            ));
+            status.push(t!("preview-icons-variant-count", count = total));
             if let Some(&index) = self.pages.get(self.shown) {
                 status.extend(self.container.variants[index].facts());
             }
@@ -475,7 +481,7 @@ impl PreviewDoc for IconDoc {
         status.push(format_size(self.file_size as u64));
         let skipped = self.skipped();
         if skipped > 0 {
-            status.push(format!("{skipped} not shown"));
+            status.push(t!("preview-icons-not-shown", count = skipped));
         }
         status
     }
@@ -486,7 +492,7 @@ impl PreviewDoc for IconDoc {
             vec![PreviewControl::Toggle {
                 id: HOTSPOT,
                 icon: Icon::Tag,
-                label: "Hotspot",
+                label: ext::i18n::label(t!("preview-icons-hotspot")),
                 on: self.hotspot_shown,
             }]
         } else {
@@ -507,10 +513,6 @@ impl PreviewDoc for IconDoc {
             _ => Err(Error::Unsupported("no such control")),
         }
     }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
-    }
 }
 
 /// A byte count as `n B`, `n.n KiB` or `n.n MiB`.
@@ -522,11 +524,11 @@ fn format_size(bytes: u64) -> String {
     if bytes < 1024 {
         format!("{bytes} B")
     } else if value < KIB * KIB {
-        format!("{:.1} KiB", value / KIB)
+        format!("{} KiB", number(value / KIB, 1))
     } else if value < KIB * KIB * KIB {
-        format!("{:.1} MiB", value / (KIB * KIB))
+        format!("{} MiB", number(value / (KIB * KIB), 1))
     } else {
-        format!("{:.2} GiB", value / (KIB * KIB * KIB))
+        format!("{} GiB", number(value / (KIB * KIB * KIB), 2))
     }
 }
 
