@@ -199,7 +199,7 @@ impl std::fmt::Debug for DockSync {
         f.debug_struct("DockSync")
             .field("window", &self.window)
             .field("shape", &tree_shape(self.state.main_surface()))
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
