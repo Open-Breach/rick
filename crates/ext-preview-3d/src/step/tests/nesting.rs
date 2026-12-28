@@ -75,11 +75,14 @@ fn a_curve_in_space_does_not_need_the_one_on_its_surface() {
 #[test]
 fn a_chain_of_curves_is_followed_as_far_as_a_real_one_goes() {
     let chain = |levels: u32| {
-        let links: String = (1001..1001 + levels)
+        let links: Vec<String> = (1001..1001 + levels)
             .map(|id| format!("#{id}=SURFACE_CURVE('',#{},(),.CURVE_3D.);\n", id - 1))
             .collect();
         let last = 1000 + levels;
-        with_edge(&format!("SURFACE_CURVE('',#{last},(),.CURVE_3D.)"), &links)
+        with_edge(
+            &format!("SURFACE_CURVE('',#{last},(),.CURVE_3D.)"),
+            &links.concat(),
+        )
     };
     assert_eq!(chain(20).faces, WHOLE);
     assert_eq!(chain(200_000).faces, WITHOUT_AN_EDGE);
