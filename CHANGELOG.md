@@ -11,7 +11,7 @@ the pull request that brought the change.
 
 - A plugin works as soon as it is installed, without a restart: from the
   plugin list, and from a file or an address once you allow it. Updating a
-  plugin that is already loaded still takes *Restart now*.
+  plugin that is already loaded still takes *Restart now* (#476).
 
 ## [0.7.0] - 2026-12-28
 
