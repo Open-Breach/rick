@@ -15,8 +15,8 @@
 # After the first release with a new protocol, its line becomes a `release`
 # line. A line goes only when PROTOCOL_MIN has passed its protocol.
 
-# The first commit that speaks protocol 1 as it was settled and builds on
-# every platform, with another compiler than this one's.
+# No release speaks protocol 1 alone. This is the first commit that speaks it
+# as it was settled and builds on every platform, with another compiler than
+# this one's.
 1 commit 421e17e3e3f3c721a74c74d4c87073c879023286 1.98.0 ext-preview-hex
-# The commit that brought the last plugin behind the interface.
-2 commit 8021c8b302f383a6e46c2e114fb5e87a25009bf4 1.99.1 ext-git ext-preview-hex ext-search-walk ext-vfs-archive
+2 release v0.7.0
