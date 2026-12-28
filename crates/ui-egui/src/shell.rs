@@ -1062,7 +1062,8 @@ pub struct RickUi {
     shortcuts: ShortcutsScreen,
     extensions: ExtensionsDialog,
     /// The plugins whose install was chosen in the menu of *Connect…*:
-    /// when one is installed, a notice says so with **Restart now**.
+    /// when one is installed, a notice says so, with **Restart now** where it
+    /// waits for the next start.
     installs_from_lists: std::collections::BTreeSet<String>,
     /// The About dialog (specs/about-dialog.md), with the binary's build
     /// details once it says them.

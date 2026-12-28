@@ -35,7 +35,7 @@
 //! packages with a key of the test's own and serves it on this machine,
 //! and this binary reads it (`docs/building.md`, *Checking a registry*).
 //! A plugin it installed loads in the Rick it was built for at that
-//! Rick's next start, as after **Install**.
+//! Rick's next start: this example has no plugin host.
 //!
 //! ```text
 //! cargo run -p app --example registry_check -- /tmp/rick-config --install

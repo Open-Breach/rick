@@ -24,8 +24,10 @@
 //! each with the size of its plugin, and choosing one installs the
 //! plugin. A suggestion alone shows no section.
 //!
-//! **After Install, and the settings.** The bar that offered a plugin
-//! reads *… is installed. Restart Rick to use it.* with **Restart now**
+//! **After Install, and the settings.** A plugin that is loaded by its
+//! install needs no restart: the bar goes, and the notice of the menu says
+//! that it is installed. Where it waits for the next start, the bar that
+//! offered it reads *… is installed. Restart Rick to use it.* with **Restart now**
 //! once the plugin is on the disk, until the pane leaves the folder; the
 //! card has the button, and a kind chosen in the menu of *Connect…* is
 //! followed by a notice. *Suggest plugins* is the second row of the Plugins group on
