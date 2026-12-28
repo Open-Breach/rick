@@ -27,9 +27,9 @@ The parts below, in this order. Sections 1, 2, 6, 7, 8 and 9 are fixed text; 3, 
 1. The paragraph of section 1.
 2. The **status line**, one line: the version, then `·`, then the status text, which says honestly how finished Rick is and asks for bug reports. Today the status text is:
 
-   > Rick is early and not fully tested yet, so expect bugs. Tab navigation and some performance work are still unfinished. Please help us find what's broken and tell us what you see.
+   > Rick is early and not fully tested yet, so expect bugs. Some performance work is still unfinished. Please help us find what's broken and tell us what you see.
 
-   So the line reads `v0.4.0 · Rick is early and not fully tested yet, so expect bugs. …`. The version follows the release. The status text is Serge's and stays word for word between releases. At every release the agent reads it against what the release actually ships; when a sentence looks no longer true (tab navigation is finished, say), it proposes new wording under **Needs a decision** and keeps the old text until Serge answers. It never rewrites the status text on its own.
+   So the line reads `v0.4.0 · Rick is early and not fully tested yet, so expect bugs. …`. The version follows the release. The status text is Serge's and stays word for word between releases. At every release the agent reads it against what the release actually ships; when a sentence looks no longer true (the performance work is finished, say), it proposes new wording under **Needs a decision** and keeps the old text until Serge answers. It never rewrites the status text on its own.
 3. The **call to action**, fixed wording with the version filled in:
 
    > Download v0.4.0 for Linux, macOS or Windows, try it, and tell us what breaks. Opinions welcome too, good or bad, as long as they're respectful.

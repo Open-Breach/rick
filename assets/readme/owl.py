@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Writes octopus.stl, the sample 3D model of the README's screenshot.
+"""Writes owl.stl, the sample 3D model of the README's screenshot.
 
-An original low-poly octopus made for this repository (specs/readme.md,
-"Screenshot"), the animal of release 0.6.2: convex blocks put together, in
+An original low-poly owl made for this repository (specs/readme.md,
+"Screenshot"), the animal of release 0.7.0: convex blocks put together, in
 millimetres, Z up, facing the 3D previewer's default view, which looks
-along Y, and standing on its eight arms.
+along Y, and sitting on a branch.
 Run it to regenerate the file beside it; the output is the same bytes
 every time.
 
-    python3 assets/readme/octopus.py
+    python3 assets/readme/owl.py
 """
 
 import itertools
@@ -113,63 +113,55 @@ def ball(centre, radius):
     return points
 
 
-def turn(points, pivot, degrees):
-    """Turns `points` around the vertical axis through `pivot`."""
-    sin, cos = math.sin(math.radians(degrees)), math.cos(math.radians(degrees))
-    out = []
-    for x, y, z in points:
-        dx, dy = x - pivot[0], y - pivot[1]
-        out.append((pivot[0] + dx * cos - dy * sin, pivot[1] + dx * sin + dy * cos, z))
-    return out
-
-
-def octopus():
+def owl():
     parts = [
-        # The body the arms grow from, widening upward.
-        frustum((0, 0, 12), (8, 8), (0, 0, 22), (11, 11)),
-        # The mantle: a big chamfered head leaning back a little, with a
-        # cap that rounds its top.
-        box((0, 2, 35), (13, 13, 13), 6.0),
-        box((0, 4, 47), (8, 8, 4), 3.0),
+        # The body: round at the belly, narrower at the branch and the neck.
+        frustum((0, 0, 8), (8, 7), (0, 0, 20), (14, 12)),
+        frustum((0, 0, 20), (14, 12), (0, 1, 33), (11, 10)),
+        # The breast, a lighter curve in front of it.
+        prism((0, -10, 20), 8.5, 3.5, 8, 1),
+        # The head, wider than the neck and cut at every edge.
+        box((0, 0, 42), (15, 12, 10.5), 5.0),
+        # The tail, hanging down behind the branch.
+        frustum((0, 13, -4), (5, 1.5), (0, 8, 16), (7, 3)),
+        # The branch it sits on, longer to one side.
+        prism((3, 0, 4), 4.2, 27, 7, 0),
+        frustum((21, 0, 6), (2.2, 2.2), (26, 0, 17), (1.2, 1.2)),
+        # The beak, pointing down and out.
+        frustum((0, -16.5, 35), (0.7, 0.7), (0, -12.5, 41), (2.6, 2.0)),
     ]
     for side in (-1, 1):
-        # The eyes, large and low on the front.
-        parts.append(ball((side * 6, -11.5, 29), 3.6))
-    # Eight arms around the body: each comes out of it, bends down to the
-    # ground and curls its tip up again. Every other arm reaches less far
-    # and curls higher, so the ring is not a gear.
-    for n in range(8):
-        reach = 1.0 if n % 2 == 0 else 0.84
-        curl = 6.0 if n % 2 == 0 else 9.0
-        shoulder = ((9, 0, 19), (3.4, 3.4))
-        elbow = ((9 + 11 * reach, 0, 9), (3.0, 3.0))
-        ground = ((9 + 20 * reach, 0, 0), (2.4, 2.4))
-        tip = ((9 + 25 * reach, 0, curl), (1.2, 1.2))
-        arm = [
-            frustum(elbow[0], elbow[1], shoulder[0], shoulder[1]),
-            frustum(ground[0], ground[1], elbow[0], elbow[1]),
-            frustum(ground[0], ground[1], tip[0], tip[1]),
-        ]
-        for part in arm:
-            parts.append(turn(part, (0, 0, 0), 22.5 + 45 * n))
-    # Centred on the origin, which the default view looks at.
-    xs = [p[0] for part in parts for p in part]
-    ys = [p[1] for part in parts for p in part]
-    shift = ((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2)
+        # The eyes: a flat disc of feathers, the eye and its pupil.
+        parts.append(prism((side * 6.6, -12, 43.5), 6.6, 1.4, 10, 1))
+        parts.append(prism((side * 6.2, -13.8, 43.5), 4.2, 1.0, 10, 1))
+        parts.append(ball((side * 5.8, -14.8, 43.5), 2.3))
+        # The ear tufts, leaning outward.
+        parts.append(frustum((side * 9.5, -2, 50), (4.0, 3.0), (side * 14, -1, 60), (0.6, 0.6)))
+        # The wings, folded along the body and pointed at the back.
+        parts.append(frustum((side * 12, 8, 9), (1.2, 2.5), (side * 14.5, 1, 31), (2.4, 8.5)))
+        # Three toes of each foot around the branch.
+        for toe in (-1, 0, 1):
+            parts.append(box((side * 5 + toe * 2.4, -4.2, 6), (0.9, 1.8, 3.2), 0.6))
+    # Centred on the origin, which the default view looks at, and on the
+    # ground.
+    corners = [p for part in parts for p in part]
+    low = [min(p[axis] for p in corners) for axis in range(3)]
+    high = [max(p[axis] for p in corners) for axis in range(3)]
+    shift = ((low[0] + high[0]) / 2, (low[1] + high[1]) / 2, low[2])
     triangles = []
     for part in parts:
-        triangles.extend(hull([(x - shift[0], y - shift[1], z) for x, y, z in part]))
+        triangles.extend(hull([sub(p, shift) for p in part]))
     return triangles
 
 
 def main():
-    triangles = octopus()
-    header = b"octopus: an original low-poly model made for Rick (Apache-2.0)"
+    triangles = owl()
+    header = b"owl: an original low-poly model made for Rick (Apache-2.0)"
     data = bytearray(header.ljust(80, b" "))
     data += struct.pack("<I", len(triangles))
     for normal, a, b, c in triangles:
         data += struct.pack("<12fH", *normal, *a, *b, *c, 0)
-    path = pathlib.Path(__file__).with_name("octopus.stl")
+    path = pathlib.Path(__file__).with_name("owl.stl")
     path.write_bytes(data)
     print(f"{path}: {len(triangles)} triangles, {len(data)} bytes")
 

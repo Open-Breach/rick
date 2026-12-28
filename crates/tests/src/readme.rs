@@ -807,10 +807,10 @@ pub fn install(version: &str, platforms: &[String]) -> String {
     let mut out: Vec<String> = blocks.into_iter().flatten().collect();
     out.push(VERIFY.to_owned());
     out.push(
-        "The Office preview is a separate download and needs LibreOffice installed; so is the \
-         HEIC preview, which needs libheif with an HEVC decoder. Audio and video are in the \
-         Linux archive, where they need the GStreamer plug-ins, and a separate download on macOS \
-         and Windows."
+        "The Office preview is a separate download and needs LibreOffice installed; spreadsheets \
+         show without either. The HEIC preview is a separate download too and needs libheif with \
+         an HEVC decoder. Audio and video are in the Linux archive, where they need the GStreamer \
+         plug-ins, and a separate download on macOS and Windows."
             .to_owned(),
     );
     out.push(

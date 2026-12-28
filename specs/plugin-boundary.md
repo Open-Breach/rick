@@ -289,7 +289,7 @@ One issue each, in this order.
 1. **The contract cleaned up** (issue 391) (§7 without the protocol numbers and *What the boundary needs from the traits*; the services and late registration of §9). Useful by itself; the boundary stays the one of today.
 2. **The boundary proven** (issue 392) (§4 to §6, §10, and for the new kind the protocol numbers of §7 and the load check of §8) with `plugin-probe` and `ext-preview-hex`, ending at the gate.
 3. *(done)* **The plugins moved** (issue 393), a few at a time, both loaders side by side, each after the changes of §7 it needs.
-4. *(done here; the index and the Linux packages wait for `Open-Breach/trebuchet`)* **Releases and the registry** (issue 394) (the rest of §8): plugins with versions of their own, old packages tested against every new Rick, and the question before a third-party plugin loads (`specs/system-integration.md` §9).
+4. *(done)* **Releases and the registry** (issue 394) (the rest of §8): plugins with versions of their own, old packages tested against every new Rick, and the question before a third-party plugin loads (`specs/system-integration.md` §9).
 5. *(done but for the promise of §8, which waits for the release)* **The old loader removed** (issue 395), with the shared kernel libraries and the global `prefer-dynamic`.
 
 When this draft is accepted, `SPEC.md` gets its row, and `specs/plugins.md`, `specs/plugin-distribution.md`, `specs/core-types.md`, `specs/architecture.md`, `specs/engineering.md` and `specs/open.md` are brought in line with it in the same pull request.
