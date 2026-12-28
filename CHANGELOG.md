@@ -247,6 +247,8 @@ the pull request that brought the change.
 
 ### Fixed
 
+- The highlight of a row that is scrolled half under the column titles no
+  longer covers them, under the pointer or selected.
 - A file that a program saves by replacing it is listed once and stays
   selected. The list had one more row of it after every save (#459).
 - On Linux and macOS a folder and a search show each name of a file that has
