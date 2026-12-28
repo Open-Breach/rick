@@ -91,8 +91,9 @@ pub fn show(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
 /// that is a plugin's marker, while that plugin is not there. One bar a
 /// pane; it goes when the pane leaves the folder.
 ///
-/// After **Install** or **Enable** the plugin is no longer suggested, and
-/// the bar that offered it reads *Git is installed. Restart Rick to use
+/// After **Install** the plugin is loaded and the bar goes. After **Enable**,
+/// or an install that waits for the next start, the plugin is no longer
+/// suggested, and the bar that offered it reads *Git is installed. Restart Rick to use
 /// it.* with **Restart now**, until the pane leaves the folder.
 fn suggestion_bar(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
     use crate::suggestion::{self, Place, Shown};

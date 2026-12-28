@@ -2145,6 +2145,7 @@ impl RickUi {
                 Event::FileReadable(path) => self.drop_file_notice(&path),
                 Event::Activate { window, token } => self.activate(window, token.as_deref()),
                 Event::Properties(info) => self.properties.open(*info),
+                Event::PluginRefused { path } => self.say_refused(&path),
                 Event::PluginInstalled { path } => {
                     self.say_installed(&path);
                     self.extensions.installed(path);
@@ -2297,12 +2298,18 @@ impl RickUi {
         if !self.installs_from_lists.remove(&row.id) {
             return;
         }
-        if row.status == app::PluginStatus::Loaded {
-            let name = crate::extensions::name_of(row);
-            self.toast(Level::Info, t!("suggest-installed-ready", name = name));
-        } else {
-            let id = row.id.clone();
-            self.say_pending(&id);
+        match row.status {
+            // Its own notice says so.
+            app::PluginStatus::Refused(_) => {}
+            app::PluginStatus::Installed => {
+                let id = row.id.clone();
+                self.say_pending(&id);
+            }
+            // One that is switched off is on the menu again, to enable.
+            _ => {
+                let name = crate::extensions::name_of(row);
+                self.toast(Level::Info, t!("suggest-installed-ready", name = name));
+            }
         }
     }
 
@@ -2323,6 +2330,23 @@ impl RickUi {
             t!("extensions-restart-now"),
             Request::Restart,
         );
+    }
+
+    /// A plugin that came while Rick runs was refused: the notice says why,
+    /// as its card in the Extensions dialogue does.
+    fn say_refused(&mut self, path: &std::path::Path) {
+        let mut rows = self.app.plugins().iter();
+        let row = rows.find(|row| row.path == path);
+        if let Some(row) = row
+            && let app::PluginStatus::Refused(reason) = &row.status
+        {
+            let text = t!(
+                "notice-extension-refused",
+                name = crate::extensions::name_of(row),
+                error = crate::plugin_text::refusal(reason)
+            );
+            self.toast(Level::Error, text);
+        }
     }
 
     /// *Restart now*: Rick starts again from the binary it runs from, by

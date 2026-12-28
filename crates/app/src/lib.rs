@@ -1150,6 +1150,8 @@ pub struct App {
     suggestions: suggest::Suggestions,
     /// Who loads a plugin that is installed or allowed while Rick runs.
     plugin_loader: Option<PluginLoader>,
+    /// The `[plugins]` table for the jobs that install.
+    plugin_choices: late::PluginChoices,
 }
 
 impl App {
@@ -1313,6 +1315,8 @@ impl App {
             .collect();
         pins.sync(&settings.pinned);
         pins.sync_open(&settings);
+        let plugin_choices = late::PluginChoices::default();
+        plugin_choices.sync(&settings.plugins);
         for connector in registry.connectors() {
             connector.update(connections_of(&settings, connector.provider()));
         }
@@ -1517,6 +1521,7 @@ impl App {
             installed,
             asked_about: BTreeSet::new(),
             plugin_loader: None,
+            plugin_choices,
             suggestions: suggest::Suggestions::default(),
         };
         app.watch_settings();
@@ -1684,26 +1689,19 @@ impl App {
     /// this run ([`late`]). The record notes it as installed from a file.
     /// Answered by [`Event::PluginInstalled`], or by an error notice.
     fn install_plugin(&mut self, package: PathBuf) {
-        let dir = self.plugins_dir();
         let tx = self.mailbox.clone();
         let loading = self.loading();
         let name = format!("Install {}", package.display());
-        let handle = self.jobs.spawn_named(name, move |_job| async move {
+        let handle = self.jobs.spawn_named(name, move |job| async move {
             let result = tokio::task::spawn_blocking(move || {
-                plugins::unpack(&package, &dir, plugins::Origin::File, None)
-                    .map(|(plugin, record)| (loading.load(plugin), record))
+                loading
+                    .install(&package, plugins::Origin::File, None, &job.cancel)
                     .map_err(|error| error.to_string())
             })
             .await
             .unwrap_or_else(|join| Err(join.to_string()));
-            match result {
-                Ok((arrived, record)) => {
-                    tx.send(Msg::PluginRecord(record));
-                    tx.send(Msg::PluginInstalled(Ok(Box::new(arrived))));
-                }
-                Err(text) => {
-                    tx.send(Msg::PluginInstalled(Err(text)));
-                }
+            if let Err(text) = result {
+                tx.send(Msg::PluginInstalled(Err(text)));
             }
             Ok(())
         });
@@ -4230,6 +4228,7 @@ impl App {
         }
         self.pins.sync(&settings.pinned);
         self.pins.sync_open(&settings);
+        self.plugin_choices.sync(&settings.plugins);
         let pins_changed = settings.pinned != pinned_before;
         self.model.apply_settings(settings);
         if pins_changed {
@@ -5745,6 +5744,7 @@ impl App {
                     }
                     self.pins.sync(&settings.pinned);
                     self.pins.sync_open(&settings);
+                    self.plugin_choices.sync(&settings.plugins);
                     let connections_changed =
                         settings.connections != self.model.settings.connections;
                     self.model.apply_settings(settings);
@@ -5956,7 +5956,11 @@ impl App {
             }
             Msg::PluginAllowed { path, arrived } => {
                 self.asked_about.remove(&path);
-                let there = |row: &Plugin| row.path == path && !row.removed;
+                // One that is loaded came with an update while the question
+                // stood.
+                let there = |row: &Plugin| {
+                    row.path == path && !row.removed && row.status != PluginStatus::Loaded
+                };
                 match arrived {
                     Ok(arrived) if self.plugins.iter().any(there) => {
                         // It changed since the question: another plugin.
@@ -5987,6 +5991,7 @@ impl App {
                         PluginStatus::Installed
                             | PluginStatus::Untrusted
                             | PluginStatus::Refused(_)
+                            | PluginStatus::Disabled
                     );
                     row.path != path || !never_loaded
                 });

@@ -1607,6 +1607,42 @@ fn a_plugin_that_is_loaded_by_its_install_needs_no_restart() {
     assert!(harness.query_by_label("Restart now").is_none());
 }
 
+/// A plugin the host refuses when it is installed says why: the bar that
+/// offered it goes, and nothing else would.
+#[test]
+fn a_plugin_that_is_refused_by_its_install_says_why() {
+    let (server, signer, fake) = (Server::start(), Signer::new(1), fake());
+    server.publish(&signer, &registry::index(&[served_git(&server)]));
+    let dir = projects();
+    let mut harness = window(Start {
+        fake: &fake,
+        settings: registry::rick_toml(&server, &signer, true),
+        folder: &dir.path().join("rick"),
+        rows: Vec::new(),
+        extensions: with_hex(),
+        preview: 0.0,
+    });
+    let app = harness.state_mut().app_mut();
+    app.set_plugin_loader(Arc::new(|folder, _| {
+        Some(app::Arrived {
+            plugin: app::Plugin {
+                status: app::PluginStatus::Refused("Built for Rick 0.4.1".to_owned()),
+                ..app::plugins::describe(folder)
+            },
+            extension: None,
+        })
+    }));
+    click(&mut harness, "Install");
+    let started = Instant::now();
+    while harness.state().toasts().is_empty() {
+        settle(&mut harness);
+        assert!(started.elapsed() < Duration::from_secs(20), "nothing said");
+    }
+    let toasts = harness.state().toasts();
+    let said: Vec<&str> = toasts.iter().map(|(_, text)| text.as_str()).collect();
+    assert_eq!(said, ["Extension Git refused: Built for Rick 0.4.1"]);
+}
+
 /// With nothing suggested — no registry, *Suggest plugins* off, every
 /// plugin silenced — and no plugin loaded, *Connect…* has the network share
 /// alone, which the system connects to without a plugin: its dialogue opens

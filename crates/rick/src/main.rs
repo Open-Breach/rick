@@ -37,7 +37,7 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 
 use anyhow::Context as _;
@@ -441,6 +441,11 @@ fn run() -> anyhow::Result<ExitCode> {
         relaunch,
     )
     .context("the window could not be opened");
+    // As at the start, the process must not end in the middle of a library's
+    // own start: a load that runs is waited for, and none begins after it.
+    if let Some(host) = HOST.get() {
+        std::mem::forget(host.lock().unwrap_or_else(PoisonError::into_inner));
+    }
     let serving = serving
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -528,6 +533,11 @@ enum Prepared {
     Exit(ExitCode),
 }
 
+/// The plugins. The loaded libraries stay mapped for the process lifetime:
+/// every contribution the application holds points into them. Locked while a
+/// plugin that came after the start is loaded.
+static HOST: OnceLock<Mutex<Host>> = OnceLock::new();
+
 impl Parts {
     /// The application with the plugins of `host`, after what `parsed`, the
     /// command line, asks of it.
@@ -541,9 +551,7 @@ impl Parts {
         let build = build(&self.exe, &rows);
         let mut extensions = self.built_ins;
         extensions.extend(host.extensions());
-        // The loaded libraries stay mapped for the process lifetime: every
-        // contribution the app holds points into them.
-        let host: &'static Mutex<Host> = Box::leak(Box::new(Mutex::new(host)));
+        let host = HOST.get_or_init(|| Mutex::new(host));
 
         // The first folder of a plain `rick <folder>…` is the start location:
         // a tab in the restored session's focused window, or the one tab when

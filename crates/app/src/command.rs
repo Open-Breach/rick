@@ -1098,6 +1098,12 @@ pub enum Event {
         /// Where the user acted.
         pane: Option<PaneId>,
     },
+    /// A plugin that was installed or allowed while Rick runs cannot be used:
+    /// its row in `App::plugins`, under this path, says why.
+    PluginRefused {
+        /// The plugin's folder.
+        path: PathBuf,
+    },
     /// A plugin package was unpacked into the per-user plugins folder:
     /// `App::plugins` has its row, under this path.
     PluginInstalled {
@@ -1341,6 +1347,9 @@ impl fmt::Debug for Event {
                 .field("id", id)
                 .field("pane", pane)
                 .finish(),
+            Self::PluginRefused { path } => {
+                f.debug_struct("PluginRefused").field("path", path).finish()
+            }
             Self::PluginInstalled { path } => f
                 .debug_struct("PluginInstalled")
                 .field("path", path)

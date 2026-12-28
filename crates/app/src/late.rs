@@ -24,7 +24,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use ext::{ConnectionSection, Extension, Level, Registry, t};
 use model::{PaneId, TabId, TabSession};
@@ -34,9 +34,11 @@ use vfs::Mounts;
 use vfs_rick::{RickProvider, Virtual, view_name};
 
 use crate::decor::follow_decorators;
+use crate::plugins::{Origin, PluginError};
 use crate::trust::Trust;
 use crate::{
-    App, Event, Msg, Plugin, PluginStatus, connections_of, follow_indexes, plugins, thumbnails,
+    App, Event, Mailbox, Msg, Plugin, PluginStatus, connections_of, follow_indexes, plugins,
+    thumbnails,
 };
 
 /// What the plugin host made of a plugin's folder while Rick runs.
@@ -68,21 +70,36 @@ pub type PluginLoader = Arc<dyn Fn(&Path, Terms) -> Option<Arrived> + Send + Syn
 #[derive(Clone)]
 pub(crate) struct Loading {
     loader: Option<PluginLoader>,
-    disabled: Vec<String>,
-    allowed: BTreeMap<String, String>,
+    choices: PluginChoices,
     plugins_dir: PathBuf,
     cache_dir: PathBuf,
+    tx: Mailbox,
+}
+
+/// The `[plugins]` table as it is at the moment, for a job that runs while
+/// the user may switch a plugin off: `App` writes it with every change of
+/// the settings, a [`Loading`] reads it when it loads.
+#[derive(Clone, Default)]
+pub(crate) struct PluginChoices(Arc<RwLock<model::Plugins>>);
+
+impl PluginChoices {
+    /// Takes the table as it is now.
+    pub fn sync(&self, plugins: &model::Plugins) {
+        plugins.clone_into(&mut self.0.write().unwrap_or_else(PoisonError::into_inner));
+    }
 }
 
 impl Loading {
     /// Has the plugin of the row `plugin` loaded; the row as it is where
     /// that waits for the next start. Blocks: the folder is hashed, and the
     /// library opened.
-    pub fn load(self, plugin: Plugin) -> Arrived {
+    fn load(self, plugin: Plugin) -> Arrived {
+        let choices = self.choices.0.read();
+        let choices = choices.unwrap_or_else(PoisonError::into_inner).clone();
         // The record is read here, after the job wrote it.
-        let trust = Trust::new(&self.plugins_dir, self.allowed, &self.cache_dir);
+        let trust = Trust::new(&self.plugins_dir, choices.allowed, &self.cache_dir);
         let terms = Terms {
-            disabled: self.disabled,
+            disabled: choices.disabled,
             trust,
         };
         self.loader
@@ -91,6 +108,33 @@ impl Loading {
                 plugin,
                 extension: None,
             })
+    }
+
+    /// Unpacks `package` into the plugins folder, has the plugin loaded and
+    /// tells the application, from here and not from the job: one that is
+    /// cancelled does not come to that, and what is on the disk or runs has
+    /// to have its row. A job that was cancelled while the package was
+    /// unpacked opens nothing, and the plugin is for the next start. Blocks.
+    pub fn install(
+        self,
+        package: &Path,
+        origin: Origin,
+        url: Option<String>,
+        cancel: &types::CancelToken,
+    ) -> Result<(), PluginError> {
+        let (plugin, record) = plugins::unpack(package, &self.plugins_dir, origin, url)?;
+        let tx = self.tx.clone();
+        tx.send(Msg::PluginRecord(record));
+        let arrived = if cancel.is_cancelled() {
+            Arrived {
+                plugin,
+                extension: None,
+            }
+        } else {
+            self.load(plugin)
+        };
+        tx.send(Msg::PluginInstalled(Ok(Box::new(arrived))));
+        Ok(())
     }
 }
 
@@ -273,13 +317,12 @@ impl App {
 
     /// What a job needs that installs a plugin.
     pub(crate) fn loading(&self) -> Loading {
-        let settings = &self.model.settings.plugins;
         Loading {
             loader: self.plugin_loader.clone(),
-            disabled: settings.disabled.clone(),
-            allowed: settings.allowed.clone(),
+            choices: self.plugin_choices.clone(),
             plugins_dir: self.plugins_dir(),
             cache_dir: self.plugin_registry.cache_dir.clone(),
+            tx: self.mailbox.clone(),
         }
     }
 
@@ -307,7 +350,8 @@ impl App {
 
     /// A plugin is in the plugins folder, new or in place of the one that
     /// was there: its row says what is on the disk now, and what it brings
-    /// is there when it was loaded.
+    /// is there when it was loaded. One that is refused is told of
+    /// ([`Event::PluginRefused`]), since what offered it is gone.
     pub(crate) fn plugin_arrived(&mut self, arrived: Arrived, events: &mut Vec<Event>) {
         let Arrived { plugin, extension } = arrived;
         let mut rows = self.plugins.iter();
@@ -322,6 +366,12 @@ impl App {
             warn!(%error, ext = id.0, "extension refused");
             self.plugins[at].status = PluginStatus::Refused(ext::said(&error));
             self.extension_failed(id.0, events);
+        }
+        let row = &self.plugins[at];
+        if matches!(row.status, PluginStatus::Refused(_)) {
+            events.push(Event::PluginRefused {
+                path: row.path.clone(),
+            });
         }
     }
 

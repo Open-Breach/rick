@@ -1071,7 +1071,8 @@ pub enum SettingsChange {
         enabled: bool,
     },
     /// Allow the plugin of the per-user plugins folder as it is now
-    /// (`[plugins.allowed]`); takes effect on the next start.
+    /// (`[plugins.allowed]`): it is loaded at once, or by the next start
+    /// where a plugin of its id was loaded in this run.
     PluginAllowed {
         /// The plugin id.
         id: String,
