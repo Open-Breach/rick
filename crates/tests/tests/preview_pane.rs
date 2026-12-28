@@ -2806,3 +2806,45 @@ fn a_socket_and_a_pipe_show_the_card_and_are_never_read() {
         std::thread::sleep(Duration::from_millis(2));
     }
 }
+
+/// The preview opens at a third of the main area in a window of any size,
+/// the file list keeping the other two.
+#[test]
+fn the_preview_opens_at_a_third_of_the_main_area() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    for width in [1200.0, 1900.0] {
+        let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+        let host = Arc::new(EguiHost::new());
+        let app = app::App::new(app::Config {
+            platform: fake.clone(),
+            ui: host.clone(),
+            extensions: Vec::new(),
+            config_dir: Some(fake.config_dir()),
+            start: Some(local(dir.path())),
+        });
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(width, 700.0))
+            .with_pixels_per_point(1.0)
+            .build_eframe(move |cc| RickUi::new(app, host, &cc.egui_ctx));
+        settle(&mut harness);
+        let list = harness.state().app().model().focused;
+        harness.state_mut().queue(Intent::ToggleInspector, list);
+        settle(&mut harness);
+        assert!(harness.state().inspector_open());
+
+        let rects = harness.state().pane_rects();
+        assert_eq!(rects.len(), 2, "{rects:?}");
+        let of = |wanted: bool| {
+            rects
+                .iter()
+                .find(|(pane, _)| (*pane == list) == wanted)
+                .map_or_else(|| panic!("{rects:?}"), |(_, rect)| rect.width())
+        };
+        let (list, preview) = (of(true), of(false));
+        let share = preview / (list + preview);
+        assert!(
+            (share - 1.0 / 3.0).abs() < 0.005,
+            "{preview} beside {list} px in a window of {width}"
+        );
+    }
+}
