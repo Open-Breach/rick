@@ -1787,7 +1787,7 @@ fn screenshots_of_the_file_list() {
         // The glyphs come from the icon font, which the shell installs; a
         // bare harness gets it here.
         let fake = Fake::new().unwrap_or_else(|e| panic!("{e}"));
-        ui_egui::fonts::install(&portal.ctx, &platform::SystemFonts::system_fonts(&fake));
+        ui_egui::fonts::install(&portal.ctx, platform::SystemFonts::system_fonts(&fake));
         portal.step();
         portal.step();
         let image = portal

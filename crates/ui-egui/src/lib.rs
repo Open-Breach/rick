@@ -180,7 +180,7 @@ pub fn run(
                 },
                 "graphics and window frame"
             );
-            let mut ui = RickUi::with_fonts(app, host, &cc.egui_ctx, &fonts)
+            let mut ui = RickUi::with_fonts(app, host, &cc.egui_ctx, fonts)
                 .with_build(build)
                 .with_frame(mode);
             if let Some(externals) = externals {

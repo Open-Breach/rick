@@ -447,7 +447,7 @@ mod tests {
     /// A platform that offers the fonts of a [`Machine`].
     fn context(machine: &Arc<Machine>, names: &'static [&'static str]) -> egui::Context {
         let ctx = egui::Context::default();
-        crate::fonts::install(&ctx, &platform::Fonts::default());
+        crate::fonts::install(&ctx, platform::Fonts::default());
         let machine = Arc::clone(machine);
         ctx.add_plugin(Fallback::new(
             Arc::new(move |_: &str| machine.offers(names)),

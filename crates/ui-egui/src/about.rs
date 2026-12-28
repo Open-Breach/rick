@@ -1854,7 +1854,7 @@ mod tests {
             |ui, asked: &mut Asked| dialog.licence_card(ui, &[], asked),
             Asked::default(),
         );
-        crate::fonts::install(&harness.ctx, &platform::Fonts::default());
+        crate::fonts::install(&harness.ctx, platform::Fonts::default());
         harness.step();
         assert!(harness.query_by_label_contains("not available").is_none());
         assert!(harness.query_by_label_contains("components").is_none());

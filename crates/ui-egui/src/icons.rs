@@ -644,7 +644,7 @@ mod tests {
         let mut harness = egui_kittest::Harness::new_ui(|ui| {
             ui.label(&text);
         });
-        crate::fonts::install(&harness.ctx, &platform::Fonts::default());
+        crate::fonts::install(&harness.ctx, platform::Fonts::default());
         harness.run();
     }
 

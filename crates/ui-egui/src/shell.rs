@@ -1353,7 +1353,7 @@ impl RickUi {
     #[must_use]
     pub fn new(app: App, host: Arc<EguiHost>, ctx: &egui::Context) -> Self {
         let fonts = app.platform().system_fonts();
-        Self::with_fonts(app, host, ctx, &fonts)
+        Self::with_fonts(app, host, ctx, fonts)
     }
 
     /// [`new`](Self::new) with the system's fonts found beforehand.
@@ -1361,7 +1361,7 @@ impl RickUi {
         app: App,
         host: Arc<EguiHost>,
         ctx: &egui::Context,
-        fonts: &platform::Fonts,
+        fonts: platform::Fonts,
     ) -> Self {
         crate::fonts::install(ctx, fonts);
         ctx.add_plugin(crate::focus::Ring);
