@@ -170,7 +170,7 @@ Parts 1 and 3 each need something the connection extension point does not have: 
 - Part 1: the dialogue asks the plugin after each edit, and the plugin may fill fields the user has not edited by hand and put a short note by a field. The recognition table lives in `ext-vfs-s3`, not in the dialogue.
 - Part 3: each plugin says what its test checks and runs it on the values of the form. A plugin without a test shows no *Test* button and is saved as before.
 - Each of the two changes raises the extension API by one: Part 1 makes it 24, Part 3 makes it 25. A plugin that uses neither changes only its API version.
-- Decided on 2026-11-26: both changes ship in 0.6.1, a patch release. A plugin build fits one Rick release anyway (`specs/plugin-distribution.md`), so every plugin is published again with it.
+- Decided on 2026-11-26: both changes ship in 0.6.1, a patch release. A plugin build fitted one Rick release then, so every plugin was published again with it.
 - The shape of each change is proposed by the pull request that makes it. A docs pull request then records it here and where `specs/plugins.md` describes the versioned contract.
 
 ### API 24: a form that can react
