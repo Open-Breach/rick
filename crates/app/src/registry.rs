@@ -849,8 +849,7 @@ impl App {
             build.version,
             plugins::PACKAGE_EXTENSION
         ));
-        let dir = self.plugins_dir();
-        let tx = self.mailbox.clone();
+        let loading = self.loading();
         let handle = self.jobs.spawn_named(
             t!("suggest-install-plugin", name = name),
             move |job| async move {
@@ -867,23 +866,17 @@ impl App {
                 })
                 .await
                 .map_err(|error| failure(&error))?;
-                let unpacked = {
-                    let package = package.clone();
-                    runtime::handle()
-                        .spawn_blocking(move || {
-                            let unpacked = plugins::unpack(&package, &dir, Origin::Registry, None);
-                            // The package has done its work either way.
-                            let _ = std::fs::remove_file(&package);
-                            unpacked
-                        })
-                        .await
-                };
-                let (plugin, record) = unpacked
+                let cancel = job.cancel.clone();
+                runtime::handle()
+                    .spawn_blocking(move || {
+                        let installed = loading.install(&package, Origin::Registry, None, &cancel);
+                        // The package has done its work either way.
+                        let _ = std::fs::remove_file(&package);
+                        installed
+                    })
+                    .await
                     .map_err(|join| plugins::failure(join.to_string()))?
-                    .map_err(|error| plugins::failure(error.to_string()))?;
-                tx.send(Msg::PluginRecord(record));
-                tx.send(Msg::PluginInstalled(Ok(Box::new(plugin))));
-                Ok(())
+                    .map_err(|error| plugins::failure(error.to_string()))
             },
         );
         self.plugin_registry
@@ -927,8 +920,7 @@ impl App {
         let rick = run.view.rick.clone();
         let downloads = run.cache_dir.join(DOWNLOADS_DIR);
         let package = downloads.join(&name);
-        let dir = self.plugins_dir();
-        let tx = self.mailbox.clone();
+        let loading = self.loading();
         self.jobs.spawn_named(
             t!("suggest-install-plugin", name = name),
             move |job| async move {
@@ -943,22 +935,16 @@ impl App {
                 })
                 .await
                 .map_err(|error| failure(&error))?;
-                let unpacked = {
-                    let package = package.clone();
-                    runtime::handle()
-                        .spawn_blocking(move || {
-                            let unpacked = plugins::unpack(&package, &dir, Origin::Url, Some(url));
-                            let _ = std::fs::remove_file(&package);
-                            unpacked
-                        })
-                        .await
-                };
-                let (plugin, record) = unpacked
+                let cancel = job.cancel.clone();
+                runtime::handle()
+                    .spawn_blocking(move || {
+                        let installed = loading.install(&package, Origin::Url, Some(url), &cancel);
+                        let _ = std::fs::remove_file(&package);
+                        installed
+                    })
+                    .await
                     .map_err(|join| plugins::failure(join.to_string()))?
-                    .map_err(|error| plugins::failure(error.to_string()))?;
-                tx.send(Msg::PluginRecord(record));
-                tx.send(Msg::PluginInstalled(Ok(Box::new(plugin))));
-                Ok(())
+                    .map_err(|error| plugins::failure(error.to_string()))
             },
         );
     }

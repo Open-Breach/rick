@@ -65,7 +65,9 @@ now** and **Don't suggest again**, taking no focus and no key, its buttons
 going under the text in a pane too narrow for one line, and the same bar
 between an explorer pane's toolbar and its list while the folder holds
 the marker of a plugin that is not there, one to a pane; after **Install**
-or **Enable** the bar that offered the plugin reads *Git is installed.
+the bar and the card's button go, since the plugin is loaded; after
+**Enable**, and after an install that waits for the next start, the bar
+that offered the plugin reads *Git is installed.
 Restart Rick to use it.* with **Restart now** until the pane leaves the
 file or the folder, the card has **Restart now** in the button's place,
 and a kind chosen in the menu of *Connect…* is followed by a notice; on a

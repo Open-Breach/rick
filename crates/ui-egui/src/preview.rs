@@ -1664,8 +1664,10 @@ fn file_rows(entry: &Entry, home: &std::path::Path, dates: format::Dates) -> Vec
 /// (specs/plugin-distribution.md §8), the head reads *plugin available*
 /// in that place and the action row gains **Install 3D Models** after
 /// *Open with…* — **Enable 3D Models** for a plugin that is on the disk
-/// and disabled. After either, the head reads *plugin installed, restart
-/// Rick to use it* and the button is **Restart now**.
+/// and disabled. An installed plugin that is loaded shows the file; after
+/// **Enable**, or an install that waits for the next start, the head reads
+/// *plugin installed, restart Rick to use it* and the button is **Restart
+/// now**.
 ///
 /// An empty file has the same card (SPEC.md *An empty file*), whatever
 /// previewers are loaded: its head reads *This file is empty*, and its

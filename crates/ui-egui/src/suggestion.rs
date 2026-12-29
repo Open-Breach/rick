@@ -11,9 +11,10 @@
 //! application's to say ([`app::Suggestion`]); the bar draws it and hands
 //! back what was clicked.
 //!
-//! After **Install** the bar reads *Git is installed. Restart Rick to use
-//! it.* with **Restart now** ([`note`]), and after **Enable** the same of
-//! a plugin that was switched on. A plugin that is on the disk is no
+//! After **Install** the bar goes: the plugin is loaded, and what it was
+//! offered for is there. Where that takes a restart the bar reads *Git is
+//! installed. Restart Rick to use it.* with **Restart now** ([`note`]), and
+//! after **Enable** the same of a plugin that was switched on. A plugin that is on the disk is no
 //! longer suggested, so the place that showed the offer remembers which
 //! plugin it was ([`Shown`]) and says so for as long as the pane stays on
 //! that file or in that folder.

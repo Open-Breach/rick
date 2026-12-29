@@ -87,8 +87,8 @@ pub struct Suggestion {
 }
 
 /// What became of a plugin that was installed or switched on in this run
-/// of Rick: it is on the disk and waits for the next start, which loads
-/// it. The place that suggested it then says *… is installed. Restart
+/// of Rick and is not loaded in it: it is on the disk and waits for the
+/// next start. The place that suggested it then says *… is installed. Restart
 /// Rick to use it.*
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pending {

@@ -37,7 +37,7 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 
 use anyhow::Context as _;
@@ -345,7 +345,7 @@ fn run() -> anyhow::Result<ExitCode> {
         if let Err(error) = platform::loader::restrict_search() {
             tracing::warn!(%error, "the search for libraries is not restricted");
         }
-        Coming::start(move || parts.application(Host::load(&options), parsed))?
+        Coming::start(move || parts.application(Host::load(&options), options, parsed))?
     } else {
         // What a plugin may have a say in waits for the plugins, and what
         // needs no window ends here.
@@ -378,7 +378,7 @@ fn run() -> anyhow::Result<ExitCode> {
             Ok(parsed) => parsed,
             Err(cli::Usage(text)) => return exit_with(instance::USAGE, Some(text)),
         };
-        match parts.application(host, parsed)? {
+        match parts.application(host, options, parsed)? {
             Prepared::Exit(code) => return Ok(code),
             ready @ Prepared::Ready(_) => Coming::Here(ready),
         }
@@ -441,6 +441,11 @@ fn run() -> anyhow::Result<ExitCode> {
         relaunch,
     )
     .context("the window could not be opened");
+    // As at the start, the process must not end in the middle of a library's
+    // own start: a load that runs is waited for, and none begins after it.
+    if let Some(host) = HOST.get() {
+        std::mem::forget(host.lock().unwrap_or_else(PoisonError::into_inner));
+    }
     let serving = serving
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -528,17 +533,25 @@ enum Prepared {
     Exit(ExitCode),
 }
 
+/// The plugins. The loaded libraries stay mapped for the process lifetime:
+/// every contribution the application holds points into them. Locked while a
+/// plugin that came after the start is loaded.
+static HOST: OnceLock<Mutex<Host>> = OnceLock::new();
+
 impl Parts {
     /// The application with the plugins of `host`, after what `parsed`, the
     /// command line, asks of it.
-    fn application(self, host: Host, parsed: cli::Parsed) -> anyhow::Result<Prepared> {
+    fn application(
+        self,
+        host: Host,
+        options: Options,
+        parsed: cli::Parsed,
+    ) -> anyhow::Result<Prepared> {
         let rows = rows(&host);
         let build = build(&self.exe, &rows);
         let mut extensions = self.built_ins;
         extensions.extend(host.extensions());
-        // The loaded libraries stay mapped for the process lifetime: every
-        // contribution the app holds points into them.
-        Box::leak(Box::new(host));
+        let host = HOST.get_or_init(|| Mutex::new(host));
 
         // The first folder of a plain `rick <folder>…` is the start location:
         // a tab in the restored session's focused window, or the one tab when
@@ -596,6 +609,19 @@ impl Parts {
         // Which asks about those that are not allowed, with the hashes of the
         // cache directory.
         app.set_plugins(rows);
+        app.set_plugin_loader(Arc::new(move |folder, terms| {
+            let mut host = host.lock().unwrap_or_else(PoisonError::into_inner);
+            let options = Options {
+                disabled: terms.disabled,
+                trusted: Some(Arc::new(move |id, folder| terms.trust.allows(id, folder))),
+                ..options.clone()
+            };
+            let (plugin, loaded) = host.add(folder, &options)?;
+            Some(app::Arrived {
+                plugin: row(&plugin),
+                extension: loaded.map(|plugin| plugin as Arc<dyn ext::Extension>),
+            })
+        }));
         // The plugin registry of this build, with the key compiled into it:
         // only the binary turns it on.
         app.use_build_registry();

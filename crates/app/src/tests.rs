@@ -7924,6 +7924,91 @@ mod install {
         crate::plugins::sha256_of(&file).unwrap_or_else(|e| panic!("{e}"))
     }
 
+    /// What the loader of [`noting`] was asked: the disabled ids.
+    type Asked = Arc<Mutex<Vec<Vec<String>>>>;
+
+    /// A Rick whose plugin host notes what it is asked and loads whatever it
+    /// is given, and Hello's package.
+    fn noting(server: &Server) -> (Harness, Asked, std::path::PathBuf) {
+        let mut h = start(server, &Signer::new(1));
+        let asked = Asked::default();
+        let notes = Arc::clone(&asked);
+        h.app.set_plugin_loader(Arc::new(move |folder, terms| {
+            let mut notes = notes.lock().unwrap_or_else(PoisonError::into_inner);
+            notes.push(terms.disabled);
+            let mut plugin = crate::plugins::describe(folder);
+            plugin.status = PluginStatus::Loaded;
+            Some(crate::Arrived {
+                plugin,
+                extension: None,
+            })
+        }));
+        let file = h.root.path().join("hello.rkp");
+        fs::write(&file, package("1.2.0")).unwrap_or_else(|e| panic!("{e}"));
+        (h, asked, file)
+    }
+
+    /// The plugin host is asked by what the settings say when it loads, and
+    /// not when the job began, which may have been a long download ago.
+    #[test]
+    fn a_plugin_that_is_switched_off_while_it_downloads_is_not_loaded() {
+        let (mut h, asked, file) = noting(&Server::start());
+        let loading = h.app.loading();
+        h.send(Command::Settings(SettingsChange::Plugin {
+            id: "hello".to_owned(),
+            enabled: false,
+        }));
+        loading
+            .install(&file, Origin::File, None, &CancelToken::new())
+            .unwrap_or_else(|e| panic!("{e}"));
+        h.settle();
+        let asked = asked.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(*asked, [["hello".to_owned()]]);
+    }
+
+    /// A job that is cancelled while it unpacks opens nothing. What it put
+    /// on the disk has its row and is for the next start.
+    #[test]
+    fn a_cancelled_install_loads_nothing_and_says_what_is_on_the_disk() {
+        let (mut h, asked, file) = noting(&Server::start());
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let loading = h.app.loading();
+        loading
+            .install(&file, Origin::Registry, None, &cancel)
+            .unwrap_or_else(|e| panic!("{e}"));
+        h.settle();
+        let asked = asked.lock().unwrap_or_else(PoisonError::into_inner);
+        assert!(asked.is_empty(), "{asked:?}");
+        let status: Vec<_> = h.app.plugins().iter().map(|row| &row.status).collect();
+        assert_eq!(status, [&PluginStatus::Installed]);
+    }
+
+    /// An update that loaded the plugin while the question about the old one
+    /// stood is not undone by the answer; and the row of a plugin that was
+    /// off goes with its folder.
+    #[test]
+    fn a_late_allow_and_remove_leave_the_rows_right() {
+        let (mut h, _, file) = noting(&Server::start());
+        let loading = h.app.loading();
+        loading
+            .install(&file, Origin::Registry, None, &CancelToken::new())
+            .unwrap_or_else(|e| panic!("{e}"));
+        h.settle();
+        let folder = h.app.plugins_dir().join("hello");
+        assert_eq!(h.app.plugins()[0].status, PluginStatus::Loaded);
+        // The host has nothing to load any more.
+        h.app.set_plugin_loader(Arc::new(|_, _| None));
+        h.app.load_allowed(folder.clone());
+        h.settle();
+        assert_eq!(h.app.plugins()[0].status, PluginStatus::Loaded);
+
+        h.app.plugins[0].status = PluginStatus::Disabled;
+        h.send(Command::RemovePlugin(folder));
+        h.settle();
+        assert_eq!(h.app.plugins(), []);
+    }
+
     /// An index that offers Hello for [`RICK`] on this platform as the
     /// package `described`, served at [`PACKAGE`].
     fn index(server: &Server, described: &[u8]) -> serde_json::Value {
@@ -9190,6 +9275,37 @@ mod suggest {
             Some(install("preview-3d", 2048))
         );
         assert_eq!(kinds(&h.app, ConnectionSection::Network).len(), 1);
+    }
+
+    /// A plugin the host loaded and the application cannot take says so in
+    /// its row, and *Remove* leaves nothing of it to wait for a restart.
+    #[test]
+    fn a_plugin_that_comes_and_is_refused_says_why() {
+        let mut h = rick_with(&fake(), "", Vec::new(), vec![CompiledIn::of("git")]);
+        let folder = h.app.plugins_dir().join("git");
+        std::fs::create_dir_all(&folder).unwrap_or_else(|e| panic!("{e}"));
+        let mut plugin = row("git", "Git", PluginStatus::Loaded);
+        plugin.path.clone_from(&folder);
+        plugin.built_in = false;
+        let extension = Some(CompiledIn::of("git"));
+        let arrived = crate::Arrived { plugin, extension };
+        let mut events = Vec::new();
+        h.app.plugin_arrived(arrived, &mut events);
+        let said = events
+            .iter()
+            .any(|event| matches!(event, Event::PluginRefused { path } if *path == folder));
+        assert!(said, "{events:?}");
+        let [row] = h.app.plugins() else {
+            panic!("one row: {:?}", h.app.plugins());
+        };
+        let PluginStatus::Refused(reason) = &row.status else {
+            panic!("refused: {row:?}");
+        };
+        assert!(reason.contains("already loaded"), "{reason}");
+        h.send(Command::RemovePlugin(folder.clone()));
+        h.settle();
+        assert_eq!(h.app.plugins(), []);
+        assert!(!folder.exists());
     }
 
     /// The language is the process's, and the other tests read English in

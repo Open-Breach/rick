@@ -488,8 +488,9 @@ impl Suggested {
 /// show it. Where the hex view shows the file, it is the bar drawn here,
 /// at the top of the pane under the toolbar; on the *No previewer* card
 /// it is the card's button, and nothing is drawn here. After **Install**
-/// or **Enable** the plugin is no longer suggested, and the place that
-/// offered it says *… is installed. Restart Rick to use it.* with
+/// the plugin is loaded and shows the file. After **Enable**, or an install
+/// that waits for the next start, it is no longer suggested, and the place
+/// that offered it says *… is installed. Restart Rick to use it.* with
 /// **Restart now**, until the selection moves on. Returns what there is
 /// to say either way.
 fn suggestion_bar(

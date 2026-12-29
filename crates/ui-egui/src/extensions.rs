@@ -11,7 +11,8 @@
 //! each have a copy button, and its actions — *Settings* when it has a
 //! page, *Open folder*, and *Remove* for a user's plugin. The footer has
 //! *Install from file…*, which unpacks a plugin package, and *Close*.
-//! Switching, installing and removing take effect at the next start; until
+//! Switching, removing and updating a plugin that runs take effect at the
+//! next start, and a plugin that is new is loaded by its install; until
 //! then the row and the details carry a *restart* chip, and the footer
 //! offers *Restart now*.
 //!

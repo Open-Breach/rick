@@ -437,6 +437,7 @@ suggest-not-now = Nicht jetzt
 suggest-never = Nicht mehr vorschlagen
 suggest-install-plugin = { $name } installieren
 suggest-enable-plugin = { $name } aktivieren
+suggest-installed-ready = { $name } ist installiert.
 suggest-installed = { $name } ist installiert. Starte Rick neu, um es zu verwenden.
 suggest-enabled = { $name } ist aktiviert. Starte Rick neu, um es zu verwenden.
 preview-plugin-installed = Plugin installiert, Rick neu starten, um es zu verwenden

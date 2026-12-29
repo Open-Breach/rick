@@ -24,8 +24,10 @@
 //! each with the size of its plugin, and choosing one installs the
 //! plugin. A suggestion alone shows no section.
 //!
-//! **After Install, and the settings.** The bar that offered a plugin
-//! reads *… is installed. Restart Rick to use it.* with **Restart now**
+//! **After Install, and the settings.** A plugin that is loaded by its
+//! install needs no restart: the bar goes, and the notice of the menu says
+//! that it is installed. Where it waits for the next start, the bar that
+//! offered it reads *… is installed. Restart Rick to use it.* with **Restart now**
 //! once the plugin is on the disk, until the pane leaves the folder; the
 //! card has the button, and a kind chosen in the menu of *Connect…* is
 //! followed by a notice. *Suggest plugins* is the second row of the Plugins group on
@@ -1518,6 +1520,129 @@ fn connect_lists_the_registry_s_cloud_plugin_with_its_size() {
         !listed_in_menu(&harness, &s3_entry),
         "S3 is on the disk now"
     );
+}
+
+/// A plugin host that loads whatever it is given, as an extension of the
+/// plugin's id that brings nothing.
+fn loads(id: &'static str) -> app::PluginLoader {
+    struct Empty(ext::Manifest);
+    impl Extension for Empty {
+        fn manifest(&self) -> &ext::Manifest {
+            &self.0
+        }
+        fn register(&self, _: &mut ext::Registry) -> Result<(), types::Error> {
+            Ok(())
+        }
+    }
+    Arc::new(move |folder, _| {
+        Some(app::Arrived {
+            plugin: app::Plugin {
+                status: app::PluginStatus::Loaded,
+                ..app::plugins::describe(folder)
+            },
+            extension: Some(Arc::new(Empty(ext::Manifest {
+                id: types::ExtId(id),
+                ..ext_git::GitExtension::new().manifest().clone()
+            }))),
+        })
+    })
+}
+
+/// Where the plugin is loaded by its install, the notice of the menu says
+/// that it is installed and nothing of a restart, and the bar of a folder
+/// goes without a word.
+#[test]
+fn a_plugin_that_is_loaded_by_its_install_needs_no_restart() {
+    let (server, signer, fake) = (Server::start(), Signer::new(1), fake());
+    let bytes = package(
+        "vfs-s3",
+        "name = \"S3\"\nversion = \"0.6.0\"\npoints = [\"provider\"]\n",
+    );
+    server.put(S3_PACKAGE, bytes.clone());
+    let build = registry::build(
+        RICK,
+        RICK,
+        &server.url(S3_PACKAGE),
+        bytes.len() as u64,
+        &sha256(&bytes),
+    );
+    let s3 = registry::plugin(ext_vfs_s3::S3Extension::new().manifest(), &[build]);
+    server.publish(&signer, &registry::index(&[s3, served_git(&server)]));
+    let dir = projects();
+    let mut harness = window(Start {
+        fake: &fake,
+        settings: registry::rick_toml(&server, &signer, true),
+        folder: &dir.path().join("rick"),
+        rows: Vec::new(),
+        extensions: with_hex(),
+        preview: 0.0,
+    });
+    let pane = harness.state().app().model().focused;
+    assert!(list_bar(&harness, pane).is_some());
+    let app = harness.state_mut().app_mut();
+    app.set_plugin_loader(loads("git"));
+    click(&mut harness, "Install");
+    wait(harness.state_mut().app_mut(), |app| {
+        app.plugins().iter().any(|row| row.id == "git")
+    });
+    steps(&mut harness);
+    assert_eq!(list_bar(&harness, pane), None);
+    assert_eq!(harness.state().toasts(), []);
+
+    let app = harness.state_mut().app_mut();
+    app.set_plugin_loader(loads("vfs-s3"));
+    let entry = format!(
+        "Amazon S3, {}",
+        ui_egui::format::size(Some(bytes.len() as u64))
+    );
+    open_connect(&mut harness);
+    harness.get_by_label(&entry).click();
+    steps(&mut harness);
+    let started = Instant::now();
+    while harness.state().toasts().is_empty() {
+        settle(&mut harness);
+        assert!(started.elapsed() < Duration::from_secs(20), "not installed");
+    }
+    let toasts = harness.state().toasts();
+    let said: Vec<&str> = toasts.iter().map(|(_, text)| text.as_str()).collect();
+    assert_eq!(said, ["S3 is installed."]);
+    assert!(harness.query_by_label("Restart now").is_none());
+}
+
+/// A plugin the host refuses when it is installed says why: the bar that
+/// offered it goes, and nothing else would.
+#[test]
+fn a_plugin_that_is_refused_by_its_install_says_why() {
+    let (server, signer, fake) = (Server::start(), Signer::new(1), fake());
+    server.publish(&signer, &registry::index(&[served_git(&server)]));
+    let dir = projects();
+    let mut harness = window(Start {
+        fake: &fake,
+        settings: registry::rick_toml(&server, &signer, true),
+        folder: &dir.path().join("rick"),
+        rows: Vec::new(),
+        extensions: with_hex(),
+        preview: 0.0,
+    });
+    let app = harness.state_mut().app_mut();
+    app.set_plugin_loader(Arc::new(|folder, _| {
+        Some(app::Arrived {
+            plugin: app::Plugin {
+                status: app::PluginStatus::Refused("Built for Rick 0.4.1".to_owned()),
+                ..app::plugins::describe(folder)
+            },
+            extension: None,
+        })
+    }));
+    click(&mut harness, "Install");
+    let started = Instant::now();
+    while harness.state().toasts().is_empty() {
+        settle(&mut harness);
+        assert!(started.elapsed() < Duration::from_secs(20), "nothing said");
+    }
+    let toasts = harness.state().toasts();
+    let said: Vec<&str> = toasts.iter().map(|(_, text)| text.as_str()).collect();
+    assert_eq!(said, ["Extension Git refused: Built for Rick 0.4.1"]);
 }
 
 /// With nothing suggested — no registry, *Suggest plugins* off, every

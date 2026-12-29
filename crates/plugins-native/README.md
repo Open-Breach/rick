@@ -376,8 +376,15 @@ dialogue's
 *Install from file…* unpacks a plugin package into the per-user folder: an
 `.rkp` file, which is a zip archive of the plugin's folder — the folder
 itself, or its contents, in which case the folder takes the package's
-name. Nothing is checked at that point; the host judges what it finds at
-the next start, as for a folder put there by hand.
+name. Nothing is checked at that point; the host judges what it finds, as
+for a folder put there by hand.
+
+**After the start.** `Host::add` takes the folder of a plugin that was
+installed, or allowed, while Rick runs and makes the checks of the start.
+It returns the plugin's row, with the plugin where it was loaded, or
+nothing where that is for the next start: a library that was opened stays
+in the process, so an id or a library file is opened once in a run, and of
+two folders with one id the start says which wins.
 
 **Testing it.** `cargo xtask bundle` then
 `target/debug/bundle/rick --list-plugins` prints the table the Extensions

@@ -1062,7 +1062,8 @@ pub struct RickUi {
     shortcuts: ShortcutsScreen,
     extensions: ExtensionsDialog,
     /// The plugins whose install was chosen in the menu of *Connect…*:
-    /// when one is installed, a notice says so with **Restart now**.
+    /// when one is installed, a notice says so, with **Restart now** where it
+    /// waits for the next start.
     installs_from_lists: std::collections::BTreeSet<String>,
     /// The About dialog (specs/about-dialog.md), with the binary's build
     /// details once it says them.
@@ -2130,10 +2131,7 @@ impl RickUi {
                 Event::Thumbnail { id, size, frame } => {
                     self.thumbnails.arrived(&self.ctx, id, size, frame);
                 }
-                Event::ExtensionArrived { .. } => {
-                    self.read_keys();
-                    self.thumbnails.forget_failures();
-                }
+                Event::ExtensionArrived { .. } => self.extension_arrived(),
                 Event::JobFailed { pane, .. } => {
                     // The notice that follows is shown where the user
                     // acted: in the window of the pane the job was
@@ -2148,6 +2146,7 @@ impl RickUi {
                 Event::FileReadable(path) => self.drop_file_notice(&path),
                 Event::Activate { window, token } => self.activate(window, token.as_deref()),
                 Event::Properties(info) => self.properties.open(*info),
+                Event::PluginRefused { path } => self.say_refused(&path),
                 Event::PluginInstalled { path } => {
                     self.say_installed(&path);
                     self.extensions.installed(path);
@@ -2228,6 +2227,14 @@ impl RickUi {
         }
     }
 
+    /// What is kept of the extensions is read again: one came after the
+    /// start.
+    fn extension_arrived(&mut self) {
+        self.read_keys();
+        self.thumbnails.forget_failures();
+        self.about.read_plugin_licences(self.app.plugins().to_vec());
+    }
+
     /// Rick is to continue from `binary`, the copy it was installed to
     /// or the one it runs from: the session and the settings are saved for
     /// that process to read, and the binary's hook starts it.
@@ -2247,7 +2254,7 @@ impl RickUi {
     /// Extensions dialogue on the plugin, where the command stands; such
     /// a Rick downloads nothing. An answer given in the menu of
     /// *Connect…*, which is gone with the choice, has what came of it said in a
-    /// notice with **Restart now**; a bar and a card say it themselves.
+    /// notice; a bar and a card say it themselves.
     fn answer_suggestion(
         &mut self,
         id: String,
@@ -2282,16 +2289,28 @@ impl RickUi {
     }
 
     /// A plugin was unpacked into `path`: when its install was chosen in
-    /// the menu of *Connect…*, the notice says that it is installed.
+    /// the menu of *Connect…*, the notice says that it is installed, and
+    /// whether Rick is to be restarted for it.
     fn say_installed(&mut self, path: &std::path::Path) {
-        let id = self
-            .app
-            .plugins()
-            .iter()
-            .find(|row| row.path == path)
-            .map(|row| row.id.clone());
-        if let Some(id) = id.filter(|id| self.installs_from_lists.remove(id)) {
-            self.say_pending(&id);
+        let mut rows = self.app.plugins().iter();
+        let Some(row) = rows.find(|row| row.path == path) else {
+            return;
+        };
+        if !self.installs_from_lists.remove(&row.id) {
+            return;
+        }
+        match row.status {
+            // Its own notice says so.
+            app::PluginStatus::Refused(_) => {}
+            app::PluginStatus::Installed => {
+                let id = row.id.clone();
+                self.say_pending(&id);
+            }
+            // One that is switched off is on the menu again, to enable.
+            _ => {
+                let name = crate::extensions::name_of(row);
+                self.toast(Level::Info, t!("suggest-installed-ready", name = name));
+            }
         }
     }
 
@@ -2312,6 +2331,23 @@ impl RickUi {
             t!("extensions-restart-now"),
             Request::Restart,
         );
+    }
+
+    /// A plugin that came while Rick runs was refused: the notice says why,
+    /// as its card in the Extensions dialogue does.
+    fn say_refused(&mut self, path: &std::path::Path) {
+        let mut rows = self.app.plugins().iter();
+        let row = rows.find(|row| row.path == path);
+        if let Some(row) = row
+            && let app::PluginStatus::Refused(reason) = &row.status
+        {
+            let text = t!(
+                "notice-extension-refused",
+                name = crate::extensions::name_of(row),
+                error = crate::plugin_text::refusal(reason)
+            );
+            self.toast(Level::Error, text);
+        }
     }
 
     /// *Restart now*: Rick starts again from the binary it runs from, by

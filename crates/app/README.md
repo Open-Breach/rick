@@ -157,7 +157,9 @@ listing are held against the markers as its batches arrive, as a refresh
 swaps it in and as the watch reports changes, and again when a plugin
 list or the plugin host's rows arrive after the folder was listed; a
 pane that left the folder is suggested nothing. A plugin that was
-installed or switched on in this run is suggested no longer:
+installed or switched on in this run is suggested no longer. An installed
+one is loaded by the job that unpacked it, through the `PluginLoader` the
+binary sets (`App::set_plugin_loader`); where it has to wait,
 `App::plugin_pending` says that it waits for the next start, and the
 place that suggested it says *… is installed. Restart Rick to use it.* A plugin of the
 list that fits this Rick and is in neither plugins folder is suggested

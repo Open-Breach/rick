@@ -103,7 +103,7 @@ pub use command::{
 pub use ext_settings::ExtSettings;
 pub use external::{External, ExternalReceiver, ExternalSender, external_channel};
 pub use integration::{INSTALL_RICK_COMMAND, IntegrationCommand};
-pub use late::Awaited;
+pub use late::{Arrived, Awaited, PluginLoader, Terms};
 /// What the Hash dialogue draws with (the format, the rendering, the
 /// Verify logic), re-exported for the UI.
 pub use ops::hash;
@@ -161,8 +161,8 @@ pub enum PluginStatus {
     /// A user's plugin that is not allowed as it is ([`trust`]): on disk,
     /// not loaded, and not by the next start either.
     Untrusted,
-    /// Unpacked or allowed in this session: on disk, and loaded or refused
-    /// by the next start.
+    /// Unpacked or allowed in this session, over a plugin that was loaded in
+    /// it: on disk, and loaded or refused by the next start.
     Installed,
 }
 
@@ -438,8 +438,14 @@ enum Msg {
         read: u64,
         total: Option<u64>,
     },
-    /// A plugin package was unpacked, or was not.
-    PluginInstalled(Result<Box<Plugin>, String>),
+    /// A plugin package was unpacked, and the plugin loaded where it can be
+    /// in this run; or was not.
+    PluginInstalled(Result<Box<Arrived>, String>),
+    /// What became of the plugin in this folder, which the user allowed.
+    PluginAllowed {
+        path: PathBuf,
+        arrived: Result<Box<Arrived>, String>,
+    },
     /// A plugin's folder was deleted, or was not.
     PluginRemoved {
         path: PathBuf,
@@ -1142,6 +1148,10 @@ pub struct App {
     asked_about: BTreeSet<PathBuf>,
     /// What the user said of the suggestions in this run.
     suggestions: suggest::Suggestions,
+    /// Who loads a plugin that is installed or allowed while Rick runs.
+    plugin_loader: Option<PluginLoader>,
+    /// The `[plugins]` table for the jobs that install.
+    plugin_choices: late::PluginChoices,
 }
 
 impl App {
@@ -1305,6 +1315,8 @@ impl App {
             .collect();
         pins.sync(&settings.pinned);
         pins.sync_open(&settings);
+        let plugin_choices = late::PluginChoices::default();
+        plugin_choices.sync(&settings.plugins);
         for connector in registry.connectors() {
             connector.update(connections_of(&settings, connector.provider()));
         }
@@ -1508,6 +1520,8 @@ impl App {
             plugin_registry,
             installed,
             asked_about: BTreeSet::new(),
+            plugin_loader: None,
+            plugin_choices,
             suggestions: suggest::Suggestions::default(),
         };
         app.watch_settings();
@@ -1671,28 +1685,23 @@ impl App {
 
     /// Unpacks a plugin package into the per-user plugins folder as a job
     /// (SPEC.md *Extensions dialogue*): nothing is checked and nothing is
-    /// asked, and the plugin loads at the next start. The record notes it
-    /// as installed from a file. Answered by [`Event::PluginInstalled`],
-    /// or by an error notice.
+    /// asked before it is there, and it is loaded where its id was not in
+    /// this run ([`late`]). The record notes it as installed from a file.
+    /// Answered by [`Event::PluginInstalled`], or by an error notice.
     fn install_plugin(&mut self, package: PathBuf) {
-        let dir = self.plugins_dir();
         let tx = self.mailbox.clone();
+        let loading = self.loading();
         let name = format!("Install {}", package.display());
-        let handle = self.jobs.spawn_named(name, move |_job| async move {
+        let handle = self.jobs.spawn_named(name, move |job| async move {
             let result = tokio::task::spawn_blocking(move || {
-                plugins::unpack(&package, &dir, plugins::Origin::File, None)
+                loading
+                    .install(&package, plugins::Origin::File, None, &job.cancel)
                     .map_err(|error| error.to_string())
             })
             .await
             .unwrap_or_else(|join| Err(join.to_string()));
-            match result {
-                Ok((plugin, record)) => {
-                    tx.send(Msg::PluginRecord(record));
-                    tx.send(Msg::PluginInstalled(Ok(Box::new(plugin))));
-                }
-                Err(text) => {
-                    tx.send(Msg::PluginInstalled(Err(text)));
-                }
+            if let Err(text) = result {
+                tx.send(Msg::PluginInstalled(Err(text)));
             }
             Ok(())
         });
@@ -4219,6 +4228,7 @@ impl App {
         }
         self.pins.sync(&settings.pinned);
         self.pins.sync_open(&settings);
+        self.plugin_choices.sync(&settings.plugins);
         let pins_changed = settings.pinned != pinned_before;
         self.model.apply_settings(settings);
         if pins_changed {
@@ -5734,6 +5744,7 @@ impl App {
                     }
                     self.pins.sync(&settings.pinned);
                     self.pins.sync_open(&settings);
+                    self.plugin_choices.sync(&settings.plugins);
                     let connections_changed =
                         settings.connections != self.model.settings.connections;
                     self.model.apply_settings(settings);
@@ -5931,28 +5942,56 @@ impl App {
                     events.push(Event::PreviewProgress { pane, read, total });
                 }
             }
-            Msg::PluginInstalled(Ok(plugin)) => {
-                // The row of what is on disk now: in place of the plugin
-                // it replaced, or a new one.
-                let path = plugin.path.clone();
-                match self.plugins.iter_mut().find(|row| row.path == path) {
-                    Some(row) => *row = *plugin,
-                    None => self.plugins.push(*plugin),
-                }
+            Msg::PluginInstalled(Ok(arrived)) => {
+                let path = arrived.plugin.path.clone();
+                let asks = matches!(
+                    arrived.plugin.status,
+                    PluginStatus::Installed | PluginStatus::Untrusted
+                );
+                self.plugin_arrived(*arrived, events);
                 events.push(Event::PluginInstalled { path: path.clone() });
-                self.ask_about_plugin(path);
+                if asks {
+                    self.ask_about_plugin(path);
+                }
+            }
+            Msg::PluginAllowed { path, arrived } => {
+                self.asked_about.remove(&path);
+                // One that is loaded came with an update while the question
+                // stood.
+                let there = |row: &Plugin| {
+                    row.path == path && !row.removed && row.status != PluginStatus::Loaded
+                };
+                match arrived {
+                    Ok(arrived) if self.plugins.iter().any(there) => {
+                        // It changed since the question: another plugin.
+                        let asks = arrived.plugin.status == PluginStatus::Untrusted;
+                        self.plugin_arrived(*arrived, events);
+                        if asks {
+                            self.ask_about_plugin(path);
+                        }
+                    }
+                    // Its folder was deleted meanwhile.
+                    Ok(_) => {}
+                    Err(text) => events.push(Event::Notify {
+                        level: Level::Error,
+                        text,
+                    }),
+                }
             }
             Msg::PluginRemoved {
                 path,
                 result: Ok(()),
             } => {
-                // A plugin unpacked in this session was never loaded: its
-                // row goes with its folder. One the host loaded stays,
-                // marked, until the next start.
+                // The row of a plugin that was never loaded goes with its
+                // folder. One the host loaded stays, marked, until the next
+                // start.
                 self.plugins.retain(|row| {
                     let never_loaded = matches!(
                         row.status,
-                        PluginStatus::Installed | PluginStatus::Untrusted
+                        PluginStatus::Installed
+                            | PluginStatus::Untrusted
+                            | PluginStatus::Refused(_)
+                            | PluginStatus::Disabled
                     );
                     row.path != path || !never_loaded
                 });
@@ -5979,7 +6018,7 @@ impl App {
                             id: asked.id,
                             folder_sha256: asked.folder_sha256,
                         });
-                        self.plugin_is(&path, PluginStatus::Installed);
+                        self.load_allowed(path);
                     }
                 }
             }

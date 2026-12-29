@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use app::{App, Command, Config, Event};
@@ -712,6 +712,168 @@ fn a_plugin_of_others_is_loaded_once_it_is_allowed_and_asked_about_when_it_chang
     assert_eq!(row(&app), None);
 }
 
+/// The host takes a plugin that comes after the start, by the checks of the
+/// start: one that is new to this run is loaded, or listed with what keeps
+/// it from that until it is another. What ran, or was opened at all, is left
+/// to the next start, and so is an id another folder has.
+#[test]
+fn the_host_loads_a_plugin_that_comes_after_the_start_once() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let beside = dir.path().join("bin").join("plugins");
+    let per_user = dir.path().join("config").join("plugins");
+    install(&beside, "plugin_probe", |t| t.id = "probe-off".into());
+    let probe = install(&per_user, "plugin_probe", |_| {});
+    let nobody = Options {
+        trusted: None,
+        ..options(vec![
+            (Source::BesideBinary, beside),
+            (Source::PerUser, per_user.clone()),
+        ])
+    };
+    let off = Options {
+        disabled: vec!["probe".into(), "probe-off".into()],
+        ..options(Vec::new())
+    };
+    let all = options(Vec::new());
+    let mut host = Host::load(&Options {
+        disabled: vec!["probe-off".into()],
+        ..nobody.clone()
+    });
+    assert_eq!(status_of(&host, "probe"), &PluginStatus::Untrusted);
+    let status = |added: Option<(plugins_native::Plugin, _)>| added.map(|(row, _)| row.status);
+
+    // Nothing of it was opened yet, whatever was said about it.
+    assert_eq!(
+        status(host.add(&probe, &nobody)),
+        Some(PluginStatus::Untrusted)
+    );
+    assert_eq!(status(host.add(&probe, &off)), Some(PluginStatus::Disabled));
+    before_and_after(&mut host, &per_user, &all);
+    let (row, loaded) = host.add(&probe, &all).unwrap_or_else(|| panic!("now"));
+    assert_eq!(row.status, PluginStatus::Loaded);
+    assert_eq!(loaded.map(|p| p.manifest().id.0), Some("probe"));
+    assert_eq!(status_of(&host, "probe"), &PluginStatus::Loaded);
+    assert_eq!(host.extensions().len(), 1);
+    // Once: the library stays, under its id and under its path.
+    assert!(host.add(&probe, &all).is_none());
+    // As an install replaces it: whole, and not a mapped file's content.
+    fs::rename(&probe, dir.path().join("before")).unwrap_or_else(|e| panic!("{e}"));
+    install(&per_user, "plugin_probe", |_| {});
+    assert!(host.add(&probe, &all).is_none());
+    let renamed = fs::read_to_string(probe.join(MANIFEST_FILE)).unwrap_or_default();
+    let renamed = renamed.replace("id = \"probe\"", "id = \"other\"");
+    fs::write(probe.join(MANIFEST_FILE), renamed).unwrap_or_else(|e| panic!("{e}"));
+    assert!(host.add(&probe, &all).is_none());
+
+    fs::write(probe.join(MANIFEST_FILE), "no manifest").unwrap_or_else(|e| panic!("{e}"));
+    assert!(host.add(&probe, &all).is_none(), "the old one runs");
+
+    // Another folder has the id, though it is not loaded.
+    let twin = install(&per_user, "plugin_probe", |t| t.id = "probe-off".into());
+    assert!(host.add(&twin, &all).is_none());
+
+    // One that panicked was opened, too.
+    let panics = install(&per_user, "plugin_panic", |t| t.id = "panic".into());
+    let refused = status(host.add(&panics, &all));
+    assert!(
+        matches!(refused, Some(PluginStatus::Refused(_))),
+        "{refused:?}"
+    );
+    assert!(host.add(&panics, &all).is_none());
+    assert_eq!(host.extensions().len(), 1);
+}
+
+/// A folder without a plugin, then with one from before the C interface,
+/// then with a file that is no library, then with a plugin: each is what it
+/// is when it comes, and nothing before stands in the way of the last.
+fn before_and_after(host: &mut Host, per_user: &Path, options: &Options) {
+    let folder = per_user.join("late");
+    fs::create_dir_all(&folder).unwrap_or_else(|e| panic!("{e}"));
+    let mut add = || {
+        let added = host.add(&folder, options).map(|(row, _)| row.status);
+        let rows = host.plugins().iter().filter(|p| p.dir == folder).count();
+        assert_eq!(rows, 1, "one row for a folder");
+        added
+    };
+    let refused = |status: &Option<PluginStatus>, text: &str| {
+        let reason = match status {
+            Some(PluginStatus::Refused(reason)) => reason.as_str(),
+            other => panic!("{other:?}"),
+        };
+        assert!(reason.contains(text), "{reason}");
+    };
+    refused(&add(), "no plugin.toml");
+    install(per_user, "plugin_probe", |t| {
+        t.id = "late".into();
+        before_the_interface(t, "0.4.1");
+    });
+    refused(&add(), "Built for Rick 0.4.1");
+    install(per_user, "plugin_probe", |t| t.id = "late".into());
+    let library = Library::for_crate("plugin_probe");
+    let library = library.for_os(std::env::consts::OS).unwrap_or_default();
+    let good = fs::read(folder.join(library)).unwrap_or_else(|e| panic!("{e}"));
+    fs::write(folder.join(library), "no library").unwrap_or_else(|e| panic!("{e}"));
+    refused(&add(), "could not be loaded");
+    fs::write(folder.join(library), good).unwrap_or_else(|e| panic!("{e}"));
+    // Opened now: it says that it is the probe, and is refused for that.
+    refused(&add(), "not `late`");
+    assert_eq!(add(), None);
+}
+
+/// *Allow* loads the plugin of others at once: its badges, actions and
+/// previews are there, and its row says so. Where the plugin beside the
+/// binary runs under the same id, the user's is for the next start.
+#[test]
+fn a_plugin_of_others_is_loaded_when_it_is_allowed() {
+    for shadows in [false, true] {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let beside = dir.path().join("bin").join("plugins");
+        let config_dir = dir.path().join("config");
+        let per_user = config_dir.join("plugins");
+        if shadows {
+            install(&beside, "plugin_probe", |_| {});
+        }
+        let folder = install(&per_user, "plugin_probe", |_| {});
+        let host = Host::load(&Options {
+            dirs: vec![(Source::BesideBinary, beside), (Source::PerUser, per_user)],
+            trusted: Some(trust(&config_dir)),
+            ..Options::default()
+        });
+        let mut app = App::new(Config {
+            platform: Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}"))),
+            ui: Arc::new(EguiHost::new()),
+            extensions: host.extensions(),
+            config_dir: Some(config_dir),
+            start: None,
+        });
+        app.set_plugins(rows(&host));
+        app.set_plugin_loader(loader(host));
+        let before = app.registry().actions().len();
+        let mut events = Vec::new();
+        wait_for(&mut app, &mut events, "the question", |app| {
+            !app.model().questions.is_empty()
+        });
+        let id = app.model().questions[0].id;
+        let answer = types::Answer::Choice(1);
+        app.handle(Command::AnswerQuestion { id, answer }, &mut events);
+        settle(&mut app, &mut events);
+        assert_eq!(app.model().questions, [], "asked once");
+        let arrived = events
+            .iter()
+            .any(|event| matches!(event, Event::ExtensionArrived { id } if id.0 == "probe"));
+        let mut rows = app.plugins().iter();
+        let status = rows.find(|row| row.path == folder).map(|row| &row.status);
+        let actions = app.registry().actions().len();
+        if shadows {
+            assert_eq!(status, Some(&app::PluginStatus::Installed));
+            assert!(!arrived && actions == before);
+        } else {
+            assert_eq!(status, Some(&app::PluginStatus::Loaded));
+            assert!(arrived && actions > before);
+        }
+    }
+}
+
 /// Of two folders with one id the user allows one. The other is refused for
 /// the id it lacks, also where it comes first, and nothing is asked: an
 /// answer would only take the permission from the one that has it.
@@ -1108,42 +1270,62 @@ fn settle_ui(harness: &mut Harness<'_, RickUi>) {
     }
 }
 
-/// The plugin rows as the binary hands them to the app.
-fn rows(host: &Host) -> Vec<app::Plugin> {
-    host.plugins()
-        .iter()
-        .map(|p| app::Plugin {
-            id: p.id.clone(),
-            name: p.name.clone(),
-            icon: p.icon.clone(),
-            version: p.version.clone(),
-            points: p.points,
-            previews: p.previews.clone(),
-            markers: p.markers.clone(),
-            connections: p
-                .connections
-                .iter()
-                .filter_map(|kind| {
-                    Some(app::ConnectionKind {
-                        section: ext::ConnectionSection::named(&kind.section)?,
-                        title: kind.title.clone(),
-                    })
-                })
-                .collect(),
-            unknown_kinds: p.unknown_kinds.clone(),
-            permissions: p.permissions.clone(),
-            status: match &p.status {
-                PluginStatus::Loaded => app::PluginStatus::Loaded,
-                PluginStatus::Disabled => app::PluginStatus::Disabled,
-                PluginStatus::Untrusted => app::PluginStatus::Untrusted,
-                PluginStatus::Refused(reason) => app::PluginStatus::Refused(reason.clone()),
-            },
-            path: p.dir.clone(),
-            description: p.description.clone(),
-            built_in: p.source == Source::BesideBinary,
-            removed: false,
+/// Has the plugins that come while the application runs loaded by `host`, as
+/// the binary does.
+pub(crate) fn loader(host: Host) -> app::PluginLoader {
+    let host = Mutex::new(host);
+    Arc::new(move |folder, terms| {
+        let options = Options {
+            disabled: terms.disabled,
+            trusted: Some(Arc::new(move |id, folder| terms.trust.allows(id, folder))),
+            ..Options::default()
+        };
+        let mut host = host.lock().unwrap_or_else(PoisonError::into_inner);
+        let (plugin, loaded) = host.add(folder, &options)?;
+        Some(app::Arrived {
+            plugin: row(&plugin),
+            extension: loaded.map(|plugin| plugin as Arc<dyn ext::Extension>),
         })
-        .collect()
+    })
+}
+
+/// The plugin rows as the binary hands them to the app.
+pub(crate) fn rows(host: &Host) -> Vec<app::Plugin> {
+    host.plugins().iter().map(row).collect()
+}
+
+fn row(p: &plugins_native::Plugin) -> app::Plugin {
+    app::Plugin {
+        id: p.id.clone(),
+        name: p.name.clone(),
+        icon: p.icon.clone(),
+        version: p.version.clone(),
+        points: p.points,
+        previews: p.previews.clone(),
+        markers: p.markers.clone(),
+        connections: p
+            .connections
+            .iter()
+            .filter_map(|kind| {
+                Some(app::ConnectionKind {
+                    section: ext::ConnectionSection::named(&kind.section)?,
+                    title: kind.title.clone(),
+                })
+            })
+            .collect(),
+        unknown_kinds: p.unknown_kinds.clone(),
+        permissions: p.permissions.clone(),
+        status: match &p.status {
+            PluginStatus::Loaded => app::PluginStatus::Loaded,
+            PluginStatus::Disabled => app::PluginStatus::Disabled,
+            PluginStatus::Untrusted => app::PluginStatus::Untrusted,
+            PluginStatus::Refused(reason) => app::PluginStatus::Refused(reason.clone()),
+        },
+        path: p.dir.clone(),
+        description: p.description.clone(),
+        built_in: p.source == Source::BesideBinary,
+        removed: false,
+    }
 }
 
 #[test]
